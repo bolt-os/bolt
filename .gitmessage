@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText:  2026 xvanc <xvanc@trpn.cc>
+#
+# <area>: <imperative summary, lowercase, ~50 chars, no period>
+#
+# Why the change was made, wrapped at 72 columns. The diff shows how.
+#
+# Trailers, one per line, at the end:
+#   Fixes: <hash> ("<summary of the commit that broke it>")
+#   Assisted-By: Claude Opus 5.5 <noreply@anthropic.com>
+#
+# Areas come from the path: kern, vm, vfs, riscv, lib/<crate>, user/<prog>,
+# build, mk, external/<component>, tree (tree-wide).
+# Imports also record source, version, hash, key, and "unmodified".
+#
+# Enable this template once per clone: git config commit.template .gitmessage

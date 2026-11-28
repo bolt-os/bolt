@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText:  2026 xvanc <xvanc@trpn.cc>
+
+# The edition is set here because the tree doesn't use cargo: run on its own, rustfmt would
+# otherwise assume the 2015 edition.
+edition = "2024"
+style_edition = "2024"

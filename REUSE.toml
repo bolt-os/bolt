@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText:  2026 xvanc <xvanc@trpn.cc>
+
+# Licensing for files that can't carry an SPDX header, or that must stay unmodified, such as
+# vendored code under external/. See https://reuse.software/spec/ and README.md.
+
+version = 1
+
+[[annotations]]
+path = ".vscode/**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 xvanc <xvanc@trpn.cc>"
+SPDX-License-Identifier = "BSD-3-Clause"

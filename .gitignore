@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText:  2026 xvanc <xvanc@trpn.cc>
+
+# Build output: everything goes under build/<arch>/.
+/build/
+
+# Generated for editors from the build graph.
+/rust-project.json
+/compile_commands.json
+/.cache/
+
+# rustc's internal compiler error reports.
+rustc-ice-*.txt
+
+.DS_Store

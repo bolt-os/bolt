@@ -1,0 +1,26 @@
+{
+	// DTS LSP (kylemicallefbonnici.dts-lsp). The include paths are
+	// DTS_INCDIRS in share/mk/ion.env.mk, in the same order; keep them in sync.
+	"devicetree.cwd": "${workspaceFolder}",
+	"devicetree.defaultIncludePaths": [
+		"dts/include",
+		"dts",
+		"external/gpl2/dts/dist/include",
+		"external/gpl2/dts/dist/src"
+	],
+	"devicetree.contexts": [
+		{
+			"ctxName": "VisionFive 2 v1.3B",
+			"dtsFile": "dts/riscv/starfive/visionfive2-v1.3b.dts",
+			"includePaths": [
+				"dts/include",
+				"dts",
+				"external/gpl2/dts/dist/include",
+				"external/gpl2/dts/dist/src"
+			],
+			// Linux's import must stay unmodified; see external/gpl2/dts/README.
+			"lockRenameEdits": ["external/gpl2/dts"]
+		}
+	],
+	"devicetree.defaultLockRenameEdits": ["external/gpl2/dts"]
+}

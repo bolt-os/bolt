@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText:  2026 xvanc <xvanc@trpn.cc>
+
+# The pinned toolchain: rustc 1.102.0-nightly (c82ce1563 2026-11-27). rustup names nightlies by
+# their release date, which is the day after the commit date.
+#
+# Update the pin deliberately: bump the date, then fix whatever the new nightly breaks in one go.
+
+[toolchain]
+channel = "nightly-2026-11-28"
+profile = "minimal"
+components = [
+	"rust-src",      # core and alloc are built from source for our own targets
+	"rustfmt",
+	"clippy",
+	"miri",          # host tests of the lib/ crates
+	"llvm-tools",    # llvm-symbolizer, llvm-objcopy
+	"rust-analyzer",
+]
