@@ -8,7 +8,7 @@
 #
 #				SUBDIR= lib .WAIT bin sbin
 #
-#	SUBDIR_TARGETS	targets passed down (default: all install clean cleandir)
+#	SUBDIR_TARGETS	targets passed down (default: all install clean cleandir rust-crates)
 #
 # Each subdirectory also gets an individual target, <target>-<dir>
 # (all-sys, clean-dts), for building one part of the tree.
@@ -19,7 +19,7 @@
 
 .include "bolt.init.mk"
 
-SUBDIR_TARGETS?=	all install clean cleandir
+SUBDIR_TARGETS?= all install clean cleandir rust-crates
 
 .if empty(RELDIR)
 _SUBDIR_PREFIX=

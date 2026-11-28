@@ -20,6 +20,9 @@
 #	TARGET_CPUARCH	its family, which names architecture-specific source
 #			directories: riscv64 is riscv, x86_64 is x86
 #	OBJROOT		root of all build output (default: ${SRCTOP}/build)
+#	RUST_PROJECT_DIR
+#			where `rust-crates` puts each crate's entry for
+#			rust-project.json (see the top-level Makefile)
 #
 # Paths are canonicalized with `:tA`: a tree reached through a symlink builds
 # into the same object directories, with the same commands, as the real path.
@@ -37,5 +40,6 @@ TARGET_ARCH?=	riscv64
 TARGET_CPUARCH=	${TARGET_ARCH:C/_?(32|64|128)$//}
 
 OBJROOT?=	${SRCTOP}/build
+RUST_PROJECT_DIR= ${OBJROOT}/rust-project
 
 .endif # !_BOLT_ENV_MK_

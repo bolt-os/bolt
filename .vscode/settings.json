@@ -1,26 +1,14 @@
 {
-	// DTS LSP (kylemicallefbonnici.dts-lsp). The include paths are
-	// DTS_INCDIRS in share/mk/ion.env.mk, in the same order; keep them in sync.
-	"devicetree.cwd": "${workspaceFolder}",
-	"devicetree.defaultIncludePaths": [
-		"dts/include",
-		"dts",
-		"external/gpl2/dts/dist/include",
-		"external/gpl2/dts/dist/src"
+	// rust-analyzer reads the crate graph from rust-project.json, which
+	// `./make.py rust-project` writes; rerun it when a crate, dependency or
+	// feature changes. The server is the pinned toolchain's.
+	"rust-analyzer.server.path": "${workspaceFolder}/share/editor/rust-analyzer.sh",
+	// The check on save is a build, in its own object tree so it never races
+	// a build run from the terminal. Only crates that rebuild report
+	// diagnostics, so warnings in an unchanged crate don't show.
+	"rust-analyzer.check.overrideCommand": [
+		"sh", "-c",
+		"exec ./make.py -j4 OBJROOT=\"$PWD/build/check\" RUST_ERROR_FORMAT=json 2>&1"
 	],
-	"devicetree.contexts": [
-		{
-			"ctxName": "VisionFive 2 v1.3B",
-			"dtsFile": "dts/riscv/starfive/visionfive2-v1.3b.dts",
-			"includePaths": [
-				"dts/include",
-				"dts",
-				"external/gpl2/dts/dist/include",
-				"external/gpl2/dts/dist/src"
-			],
-			// Linux's import must stay unmodified; see external/gpl2/dts/README.
-			"lockRenameEdits": ["external/gpl2/dts"]
-		}
-	],
-	"devicetree.defaultLockRenameEdits": ["external/gpl2/dts"]
+	"rust-analyzer.check.invocationStrategy": "once"
 }

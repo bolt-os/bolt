@@ -23,8 +23,15 @@
 #	RUSTFLAGS	extra rustc flags
 #	RUST_OPT	optimization level (default: 2)
 #	RUST_DEBUG	debug info level (default: limited, which has line tables)
+#	RUST_ERROR_FORMAT
+#			rustc's --error-format, usually given on the command
+#			line: human (default) or json, which rust-analyzer's
+#			check reads (see .vscode/settings.json)
 #
 # It sets RUST_OUT to the crate's output, for rules that use it.
+#
+# `rust-crates` writes the crate's entry for rust-project.json, which the
+# top-level `rust-project` target puts together for rust-analyzer.
 #
 # Crates for a target link against the sysroot lib/sysroot builds for it
 # (core and compiler_builtins, from the pinned toolchain's rust-src), so that
@@ -122,6 +129,10 @@ _RUST_CRATEFLAGS+= ${LDFLAGS:@_f@-C link-arg=${_f}@}
 # Codegen flags, which also decide some cfgs (debug_assertions).
 _RUST_CODEGEN=	-C opt-level=${RUST_OPT} -C debuginfo=${RUST_DEBUG}
 
+.if !empty(RUST_ERROR_FORMAT)
+_RUST_DIAGFLAGS= --error-format=${RUST_ERROR_FORMAT}
+.endif
+
 #
 # Keep build paths out of file!() and panic messages: sources become
 # "sys/kern/sched.rs", the standard library "/rust/library/core/...". Debug
@@ -138,12 +149,25 @@ _RUST_FEATUREFLAGS= ${FEATURES:@_f@--cfg 'feature="${_f}"'@}
 _RUSTC=		RUSTC_BOOTSTRAP=1 ${RUSTC}
 
 #
+# The cfgs rustc sets for the target and codegen flags, which a build script
+# and rust-analyzer are given.
+#
+_RUST_CFG=	${.OBJDIR}/${CRATE}.cfg
+
+${_RUST_CFG}:	${_RUST_SPEC}
+	${_Q}${_RUSTC} ${_RUST_TARGETFLAGS} ${_RUST_CODEGEN} \
+	    --print cfg >${.TARGET}.tmp
+	${_Q}mv ${.TARGET}.tmp ${.TARGET}
+
+CLEANFILES+=	${_RUST_CFG}
+
+#
 # Build script.
 #
 .if !empty(BUILD_SCRIPT)
 _BS_DIR=	${.OBJDIR}/build-script
 _BS_BIN=	${_BS_DIR}/build-script-build
-_BS_CFG=	${_BS_DIR}/target-cfg
+_BS_CFG=	${_RUST_CFG}
 _BS_ARGS=	${_BS_DIR}/rustc.args
 _BS_ENV=	${_BS_DIR}/rustc.env
 
@@ -155,11 +179,6 @@ ${_BS_BIN}:	${BUILD_SCRIPT}
 	${_Q}${_RUSTC} --edition ${EDITION} --crate-name build_script_build \
 	    --crate-type bin -C debuginfo=0 \
 	    --emit=link=${.TARGET},dep-info=${.TARGET}.d ${BUILD_SCRIPT:tA}
-
-${_BS_CFG}:	${_RUST_SPEC}
-	${_Q}${_RUSTC} ${_RUST_TARGETFLAGS} ${_RUST_CODEGEN} \
-	    --print cfg >${.TARGET}.tmp
-	${_Q}mv ${.TARGET}.tmp ${.TARGET}
 
 ${_BS_ARGS}:	${_BS_BIN} ${_BS_CFG} ${.PARSEDIR:tA}/rust-build-script.sh
 	${_ECHO} "RUN     ${CRATE} (build script)"
@@ -194,7 +213,7 @@ ${_RUST_OUT}:	${CRATE_ROOT} ${_RUST_PREREQS}
 	    --edition ${EDITION} \
 	    --crate-name ${CRATE} --crate-type ${CRATE_TYPE} ${_RUST_CODEGEN} \
 	    ${_RUST_REMAP} ${_RUST_FEATUREFLAGS} ${_RUST_CRATEFLAGS} \
-	    ${_RUST_BSARGS} ${RUSTFLAGS} \
+	    ${_RUST_BSARGS} ${RUSTFLAGS} ${_RUST_DIAGFLAGS} \
 	    --emit=link=${.TARGET},dep-info=${_RUST_DEPFILE} ${CRATE_ROOT:tA}
 
 CLEANFILES+=	${_RUST_OUT} ${_RUST_DEPFILE}
@@ -202,6 +221,43 @@ CLEANFILES+=	${_RUST_OUT} ${_RUST_DEPFILE}
 CLEANDIRS+=	${_RUST_OUT}.dSYM
 
 .dinclude "${_RUST_DEPFILE}"
+
+#
+# The crate's entry for rust-project.json, in the form share/mk/rust-project.py
+# reads. It needs the cfgs and the build script's output, since they change
+# the code rust-analyzer sees.
+#
+_RP_OUT=	${RUST_PROJECT_DIR}/${_RUST_TRIPLE}.${CRATE}
+.if defined(SYSROOT_CRATE)
+_RP_DEPS=	${SYSROOT_DEPS}
+# Their modules reach outside the crate's own directory (#[path]).
+_RP_SRCDIR=	${RUST_LIBRARY}
+_RP_MEMBER=	no
+.else
+# rust-analyzer gives every crate the sysroot, as --sysroot does.
+_RP_DEPS=	${CRATE_DEPS}
+_RP_SRCDIR=	${SRCDIR}
+_RP_MEMBER=	yes
+.endif
+_RP_LINES=	echo "name ${CRATE}";
+_RP_LINES+=	echo "target ${_RUST_TRIPLE}";
+_RP_LINES+=	echo "root ${CRATE_ROOT:tA}";
+_RP_LINES+=	echo "srcdir ${_RP_SRCDIR}";
+_RP_LINES+=	echo "edition ${EDITION}";
+_RP_LINES+=	echo "member ${_RP_MEMBER}";
+_RP_LINES+=	echo "cfgfile ${_RUST_CFG}";
+_RP_LINES+=	${_RP_DEPS:@_c@echo "dep ${_c}";@}
+_RP_LINES+=	${FEATURES:@_f@echo "feature ${_f}";@}
+.if !empty(BUILD_SCRIPT)
+_RP_LINES+=	echo "bsargs ${_BS_ARGS}";
+_RP_LINES+=	echo "bsenv ${_BS_ENV}";
+_RP_LINES+=	echo "outdir ${_BS_DIR}/out";
+.endif
+
+rust-crates:	.PHONY ${_RUST_CFG} ${_BS_ARGS}
+	${_Q}mkdir -p ${RUST_PROJECT_DIR}
+	${_Q}{ ${_RP_LINES} } >${_RP_OUT}.tmp
+	${_Q}mv ${_RP_OUT}.tmp ${_RP_OUT}
 
 .include "bolt.clean.mk"
 
