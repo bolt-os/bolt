@@ -11,3 +11,27 @@ path = ".vscode/**"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 xvanc <xvanc@trpn.cc>"
 SPDX-License-Identifier = "BSD-3-Clause"
+
+# bmake: BSD-3-Clause per dist/LICENSE; files with their own SPDX tags keep them.
+[[annotations]]
+path = "external/bsd/bmake/dist/**"
+precedence = "closest"
+SPDX-FileCopyrightText = [
+    "1993-2026 Simon J Gerraty",
+    "2020-2021 Roland Illig <rillig@NetBSD.org>",
+    "2009-2016 Juniper Networks, Inc.",
+    "2009 John Birrell",
+    "1997-2026 The NetBSD Foundation, Inc.",
+    "1998 Todd C. Miller <Todd.Miller@courtesan.com>",
+    "1989 Berkeley Softworks",
+    "1988, 1989, 1990, 1992, 1993 The Regents of the University of California",
+    "1988, 1989 Adam de Boor",
+]
+SPDX-License-Identifier = "BSD-3-Clause"
+
+# The generated configure script is under the FSF's unlimited permission.
+[[annotations]]
+path = "external/bsd/bmake/dist/configure"
+precedence = "override"
+SPDX-FileCopyrightText = "1992-1996, 1998-2017, 2020-2023 Free Software Foundation, Inc."
+SPDX-License-Identifier = "FSFUL"
