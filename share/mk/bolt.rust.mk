@@ -1,0 +1,205 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText:  2026 xvanc <xvanc@trpn.cc>
+#
+# bolt.rust.mk - build a Rust crate with rustc, without Cargo.
+#
+# One crate per directory:
+#
+#	CRATE		crate name (default: the directory's name, - becoming _)
+#	CRATE_TYPE	rlib (default) or bin
+#	CRATE_ROOT	root source file (default: src/lib.rs, or src/main.rs for
+#			a bin)
+#	CRATE_DEPS	in-tree rlib crates this one uses, by crate name. Their
+#			directories must be built first (SUBDIR's .WAIT).
+#	EDITION		Rust edition (default: 2024)
+#	RUST_TARGET	what to build for: kernel (default) or host. Other names
+#			come from RUST_TARGET_SPEC.<name> (bolt.toolchain.mk).
+#	FEATURES	Cargo-style features, passed as --cfg feature="<name>" and
+#			to a build script as CARGO_FEATURE_<NAME>
+#	BUILD_SCRIPT	a Cargo build script (build.rs), compiled for the host and
+#			run before the crate (see rust-build-script.sh)
+#	LDSCRIPT	linker script for a bin
+#	LDFLAGS		extra linker arguments for a bin
+#	RUSTFLAGS	extra rustc flags
+#	RUST_OPT	optimization level (default: 2)
+#	RUST_DEBUG	debug info level (default: limited, which has line tables)
+#
+# Crates for a target link against the sysroot lib/sysroot builds for it
+# (core and compiler_builtins, from the pinned toolchain's rust-src), so that
+# directory must be built first. Host crates use the toolchain's own sysroot.
+#
+# An rlib goes in ${RUST_DEPDIR}, which all crates for the same target share,
+# so rustc finds the dependencies of dependencies with one -L. Crate names must
+# therefore be unique in the tree. A bin goes in the object directory.
+#
+# lib/sysroot's crates set SYSROOT_CRATE, and SYSROOT_DEPS for the sysroot
+# crates they use: they go in the sysroot, are built as rust-lang builds them
+# (unstable unless marked, lints capped), and don't depend on the sysroot as a
+# whole.
+
+.if !defined(_BOLT_RUST_MK_)
+_BOLT_RUST_MK_=	1
+
+RUST_TARGET?=	kernel
+.if ${RUST_TARGET} == "host"
+HOSTDIR=	1
+.endif
+
+.include "bolt.init.mk"
+.include "bolt.toolchain.mk"
+
+CRATE?=		${SRCDIR:T:S/-/_/g}
+CRATE_TYPE?=	rlib
+.if ${CRATE_TYPE} == "bin"
+CRATE_ROOT?=	${SRCDIR}/src/main.rs
+.elif ${CRATE_TYPE} == "rlib"
+CRATE_ROOT?=	${SRCDIR}/src/lib.rs
+.else
+.error unsupported CRATE_TYPE "${CRATE_TYPE}"
+.endif
+EDITION?=	2024
+RUST_OPT?=	2
+RUST_DEBUG?=	limited
+
+#
+# The target: its name, flags and where its crates go.
+#
+.if ${RUST_TARGET} == "host"
+_RUST_TRIPLE=	${RUST_HOST}
+_RUST_TARGETFLAGS=
+_RUST_SPEC=
+.else
+_RUST_SPEC=	${RUST_TARGET_SPEC.${RUST_TARGET}}
+.if empty(_RUST_SPEC)
+.error unknown RUST_TARGET "${RUST_TARGET}"
+.endif
+_RUST_TRIPLE=	${_RUST_SPEC:T:R}
+RUST_SYSROOT=	${OBJTOP}/rust/${_RUST_TRIPLE}/sysroot
+_RUST_SYSROOT_LIBDIR= ${RUST_SYSROOT}/lib/rustlib/${_RUST_TRIPLE}/lib
+_RUST_TARGETFLAGS= --target ${_RUST_SPEC} -Zunstable-options
+.endif
+RUST_DEPDIR=	${OBJTOP}/rust/${_RUST_TRIPLE}/deps
+
+# Every crate in lib/sysroot, in the order they're built.
+RUST_SYSROOT_CRATES?=	core compiler_builtins
+
+#
+# Output, and what it depends on besides its sources.
+#
+.if defined(SYSROOT_CRATE)
+_RUST_OUT=	${_RUST_SYSROOT_LIBDIR}/lib${CRATE}.rlib
+_RUST_PREREQS=	${SYSROOT_DEPS:@_c@${_RUST_SYSROOT_LIBDIR}/lib${_c}.rlib@}
+_RUST_CRATEFLAGS= -Zforce-unstable-if-unmarked --cap-lints allow
+.else
+.if ${CRATE_TYPE} == "bin"
+_RUST_OUT=	${.OBJDIR}/${CRATE}
+.else
+_RUST_OUT=	${RUST_DEPDIR}/lib${CRATE}.rlib
+.endif
+.if defined(RUST_SYSROOT)
+_RUST_PREREQS=	${RUST_SYSROOT_CRATES:@_c@${_RUST_SYSROOT_LIBDIR}/lib${_c}.rlib@}
+.endif
+_RUST_PREREQS+=	${CRATE_DEPS:@_c@${RUST_DEPDIR}/lib${_c}.rlib@}
+_RUST_CRATEFLAGS= -L dependency=${RUST_DEPDIR}
+_RUST_CRATEFLAGS+= ${CRATE_DEPS:@_c@--extern ${_c}=${RUST_DEPDIR}/lib${_c}.rlib@}
+_RUST_CRATEFLAGS+= -D unsafe_op_in_unsafe_fn
+.endif
+.if defined(RUST_SYSROOT)
+_RUST_SYSROOTFLAGS= --sysroot ${RUST_SYSROOT}
+.endif
+_RUST_PREREQS+=	${_RUST_SPEC}
+
+.if ${CRATE_TYPE} == "bin"
+.if !empty(LDSCRIPT)
+_RUST_PREREQS+=	${LDSCRIPT}
+_RUST_CRATEFLAGS+= -C link-arg=-T${LDSCRIPT:tA}
+.endif
+_RUST_CRATEFLAGS+= ${LDFLAGS:@_f@-C link-arg=${_f}@}
+.endif
+
+# Codegen flags, which also decide some cfgs (debug_assertions).
+_RUST_CODEGEN=	-C opt-level=${RUST_OPT} -C debuginfo=${RUST_DEBUG}
+
+#
+# Keep build paths out of file!() and panic messages: sources become
+# "sys/kern/sched.rs", the standard library "/rust/library/core/...". Debug
+# info keeps the real paths, so the symbolizer can find the sources.
+#
+_RUST_REMAP=	--remap-path-prefix=${SRCTOP}=
+_RUST_REMAP+=	--remap-path-prefix=${_RUST_TOOLCHAIN}/lib/rustlib/src/rust=/rust
+_RUST_REMAP+=	--remap-path-scope=macro
+
+_RUST_FEATUREFLAGS= ${FEATURES:@_f@--cfg 'feature="${_f}"'@}
+
+# RUSTC_BOOTSTRAP lets the pinned nightly build the standard library and use
+# the unstable options above, as Cargo's -Zbuild-std does.
+_RUSTC=		RUSTC_BOOTSTRAP=1 ${RUSTC}
+
+#
+# Build script.
+#
+.if !empty(BUILD_SCRIPT)
+_BS_DIR=	${.OBJDIR}/build-script
+_BS_BIN=	${_BS_DIR}/build-script-build
+_BS_CFG=	${_BS_DIR}/target-cfg
+_BS_ARGS=	${_BS_DIR}/rustc.args
+_BS_ENV=	${_BS_DIR}/rustc.env
+
+_mkbsdir!=	mkdir -p ${_BS_DIR}; echo
+
+${_BS_BIN}:	${BUILD_SCRIPT}
+	${_ECHO} "RUSTC   ${CRATE} (build script)"
+	${_Q}rm -f ${.TARGET}
+	${_Q}${_RUSTC} --edition ${EDITION} --crate-name build_script_build \
+	    --crate-type bin -C debuginfo=0 \
+	    --emit=link=${.TARGET},dep-info=${.TARGET}.d ${BUILD_SCRIPT:tA}
+
+${_BS_CFG}:	${_RUST_SPEC}
+	${_Q}${_RUSTC} ${_RUST_TARGETFLAGS} ${_RUST_CODEGEN} \
+	    --print cfg >${.TARGET}.tmp
+	${_Q}mv ${.TARGET}.tmp ${.TARGET}
+
+${_BS_ARGS}:	${_BS_BIN} ${_BS_CFG} ${.PARSEDIR:tA}/rust-build-script.sh
+	${_ECHO} "RUN     ${CRATE} (build script)"
+	${_Q}AWK=${AWK:Q} FEATURES=${FEATURES:Q} TARGET=${_RUST_TRIPLE} \
+	    HOST=${RUST_HOST} RUSTC=${RUSTC} OPT_LEVEL=${RUST_OPT} \
+	    PROFILE=release DEBUG=true OUT_DIR=${_BS_DIR}/out \
+	    CARGO_MANIFEST_DIR=${BUILD_SCRIPT:tA:H} CARGO_PKG_NAME=${CRATE} \
+	    sh ${.ALLSRC:M*/rust-build-script.sh} ${_BS_BIN} ${_BS_CFG} \
+	    ${.TARGET} ${_BS_ENV}
+
+_RUST_PREREQS+=	${_BS_ARGS}
+_RUST_BSENV=	. ${_BS_ENV} && OUT_DIR=${_BS_DIR}/out
+_RUST_BSARGS=	@${_BS_ARGS}
+CLEANDIRS+=	${_BS_DIR}
+.dinclude "${_BS_BIN}.d"
+.endif
+
+#
+# The crate. The old output is removed first, so a failed build can't leave
+# one behind that looks up to date.
+#
+_RUST_DEPFILE=	${.OBJDIR}/${CRATE}.d
+
+all:		${_RUST_OUT}
+
+${_RUST_OUT}:	${CRATE_ROOT} ${_RUST_PREREQS}
+	${_ECHO} "RUSTC   ${CRATE}"
+	${_Q}mkdir -p ${.TARGET:H}
+	${_Q}rm -f ${.TARGET}
+	${_Q}${_RUST_BSENV} ${_RUSTC} ${_RUST_TARGETFLAGS} ${_RUST_SYSROOTFLAGS} \
+	    --edition ${EDITION} \
+	    --crate-name ${CRATE} --crate-type ${CRATE_TYPE} ${_RUST_CODEGEN} \
+	    ${_RUST_REMAP} ${_RUST_FEATUREFLAGS} ${_RUST_CRATEFLAGS} \
+	    ${_RUST_BSARGS} ${RUSTFLAGS} \
+	    --emit=link=${.TARGET},dep-info=${_RUST_DEPFILE} ${CRATE_ROOT:tA}
+
+CLEANFILES+=	${_RUST_OUT} ${_RUST_DEPFILE}
+# Debug info for host programs on macOS.
+CLEANDIRS+=	${_RUST_OUT}.dSYM
+
+.dinclude "${_RUST_DEPFILE}"
+
+.include "bolt.clean.mk"
+
+.endif # !_BOLT_RUST_MK_
