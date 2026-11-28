@@ -24,6 +24,8 @@
 #	RUST_OPT	optimization level (default: 2)
 #	RUST_DEBUG	debug info level (default: limited, which has line tables)
 #
+# It sets RUST_OUT to the crate's output, for rules that use it.
+#
 # Crates for a target link against the sysroot lib/sysroot builds for it
 # (core and compiler_builtins, from the pinned toolchain's rust-src), so that
 # directory must be built first. Host crates use the toolchain's own sysroot.
@@ -180,6 +182,7 @@ CLEANDIRS+=	${_BS_DIR}
 # one behind that looks up to date.
 #
 _RUST_DEPFILE=	${.OBJDIR}/${CRATE}.d
+RUST_OUT=	${_RUST_OUT}
 
 all:		${_RUST_OUT}
 
