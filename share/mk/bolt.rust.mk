@@ -129,8 +129,9 @@ _RUST_CRATEFLAGS+= ${LDFLAGS:@_f@-C link-arg=${_f}@}
 # Codegen flags, which also decide some cfgs (debug_assertions).
 _RUST_CODEGEN=	-C opt-level=${RUST_OPT} -C debuginfo=${RUST_DEBUG}
 
+_RUST_DIAGFLAGS= --color=${_BOLT_COLOR}
 .if !empty(RUST_ERROR_FORMAT)
-_RUST_DIAGFLAGS= --error-format=${RUST_ERROR_FORMAT}
+_RUST_DIAGFLAGS+= --error-format=${RUST_ERROR_FORMAT}
 .endif
 
 #

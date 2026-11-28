@@ -69,9 +69,22 @@ _mkobjdir!=	mkdir -p ${_OBJDIR}; echo
 .MAKE.JOB.PREFIX=
 
 #
+# Compilers color their diagnostics only when writing to a terminal, and meta
+# mode captures every command's output to copy it out afterwards, so they
+# never see one. The make that starts the build asks instead, of its own
+# stderr, and exports the answer to sub-makes, whose stderr is already
+# captured. NO_COLOR turns color off, as https://no-color.org asks.
+#
+.if empty(_BOLT_COLOR)
+_BOLT_COLOR!=	[ -z "$${NO_COLOR}" ] && [ -t 2 ] && echo always || echo never
+.export _BOLT_COLOR
+.endif
+
+#
 # Commands are prefixed with ${_Q} and preceded by a one-line ${_ECHO} summary.
 # V=1 shows the commands themselves. Meta mode must not see that as a change
-# to the command, so `@` is filtered out before comparing.
+# to the command, so `@` is filtered out before comparing; so is --color
+# (above), which depends only on where the output goes.
 #
 .if ${V:U0} != 0
 _Q=
@@ -79,7 +92,7 @@ _Q=
 _Q=		@
 .endif
 _ECHO=		@echo
-.MAKE.META.CMP_FILTER=	S,^@,,
+.MAKE.META.CMP_FILTER=	S,^@,,:S,--color=always,--color=never,
 
 .MAIN:		all
 all:		.PHONY
