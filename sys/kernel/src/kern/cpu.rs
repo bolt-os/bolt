@@ -10,6 +10,7 @@
 
 use core::cell::Cell;
 
+use crate::arch::{self, CpuData};
 use crate::kern::thread::{THREAD0, Thread};
 
 /// One CPU's data.
@@ -25,6 +26,8 @@ pub struct Cpu {
     pub kstackp: Cell<usize>,
     /// The thread running on this CPU.
     pub current_thread: Cell<*const Thread>,
+    /// The architecture's part.
+    pub md: CpuData,
 }
 
 // SAFETY: A `Cpu`'s fields are only accessed by the CPU it describes: by its
@@ -38,4 +41,18 @@ pub static CPU0: Cpu = Cpu {
     scratch: Cell::new(0),
     kstackp: Cell::new(0),
     current_thread: Cell::new(&raw const THREAD0),
+    md: CpuData::new(),
 };
+
+/// The [`Cpu`] of the CPU this code is running on.
+///
+/// Unless preemption is disabled, the thread may move to another CPU at any
+/// moment, after which this is no longer its CPU. The reference itself stays
+/// valid: `Cpu`s are never freed.
+#[inline(always)]
+pub fn current() -> &'static Cpu {
+    // SAFETY: The architecture's entry point sets the per-CPU pointer before
+    // any Rust code that calls this, and it always points to a `Cpu`, which
+    // is never freed.
+    unsafe { &*arch::current_cpu() }
+}

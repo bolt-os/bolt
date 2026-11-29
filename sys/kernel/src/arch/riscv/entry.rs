@@ -54,7 +54,7 @@ use super::mmu::{KERNEL_START, PAGE_SHIFT, PAGE_SIZE_2M, PTE_PPN_SHIFT, Pte};
 use super::sbi;
 use crate::arch::riscv::mmu::PAGE_SIZE;
 use crate::kern::console::println;
-use crate::kern::cpu::{CPU0, Cpu};
+use crate::kern::cpu::{self, CPU0, Cpu};
 use crate::kern::thread::THREAD0;
 
 /// What `_start` found out and set up, for the kernel to take over from.
@@ -609,10 +609,16 @@ unsafe extern "C" fn relocate(base: usize, dyntab: *const elf::Dyn) -> isize {
 /// its higher-half address, and its relocations are applied. `bootinfo` is
 /// [`BOOTINFO`], through its virtual address.
 extern "C" fn startup(bootinfo: &BootInfo) -> ! {
+    // `_start` runs only on the boot hart, which is `CPU0`.
+    let cpu = cpu::current();
+    assert!(core::ptr::eq(cpu, &CPU0));
+    cpu.md.hartid.set(bootinfo.hartid);
+
     sbi::init();
     println!(
         "bolt: hart {}, device tree at {:#x}",
-        bootinfo.hartid, bootinfo.dtb_paddr
+        cpu.md.hartid.get(),
+        bootinfo.dtb_paddr
     );
     crate::kern::main()
 }

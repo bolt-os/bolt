@@ -13,12 +13,16 @@
 //!   kernel's own relocations) and then calls [`kern::main`];
 //! - `console_write(&[u8])`, which writes to the early console;
 //! - `shutdown(Shutdown) -> !`, which powers the machine off;
-//! - `halt() -> !`, which stops this CPU without powering off.
+//! - `halt() -> !`, which stops this CPU without powering off;
+//! - `CpuData`, its part of each CPU's [`Cpu`], with a `const fn new()`;
+//! - `current_cpu() -> *const Cpu`, the current CPU's `Cpu`, from a register
+//!   its entry point sets before any Rust code that might ask.
 //!
 //! Its build files, the linker script and `arch.mk`, are in
 //! sys/conf/<family>/ (see sys/kernel/Makefile).
 //!
 //! [`kern::main`]: crate::kern::main
+//! [`Cpu`]: crate::kern::cpu::Cpu
 
 #[cfg(target_arch = "riscv64")]
 mod riscv;

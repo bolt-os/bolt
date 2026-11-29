@@ -3,12 +3,14 @@
 
 //! 64-bit RISC-V, started in S-mode by SBI firmware.
 
+mod cpu;
 mod entry;
 mod sbi;
 mod csr;
 mod mmu;
 mod trap;
 
+pub use cpu::{CpuData, current_cpu};
 pub use sbi::{console_write, shutdown};
 
 /// Stops this hart without powering off.
