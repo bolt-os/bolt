@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText:  2022-2026 xvanc <xvanc@trpn.cc>
+
+# Cargo's output, for builds from the mirror.
 target/
 .vscode/settings.json
 Cargo.lock

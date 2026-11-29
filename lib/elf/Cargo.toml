@@ -1,11 +1,20 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText:  2022-2026 xvanc <xvanc@trpn.cc>
+#
+# For building outside the bolt tree, from the mirror. The tree builds the crate
+# with its Makefile and ignores this file.
+
 [package]
-name = "bolt-libelf"
+name = "bolt-elf"
 version = "0.1.0"
 edition = "2021"
+license = "BSD-3-Clause"
+description = "Executable and Linkable Format (ELF) structures and parsing"
+repository = "https://github.com/bolt-os/bolt"
+readme = "README.md"
+# Used from the mirror as a git dependency; not on crates.io yet.
+publish = false
 
 [lib]
 name = "elf"
 path = "src/lib.rs"
-
-[dependencies]
-bitflags = "1.3"

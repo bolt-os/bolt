@@ -3,6 +3,6 @@
 
 .include <bolt.env.mk>
 
-SUBDIR=	sysroot .WAIT bitfield bytemuck .WAIT endian
+SUBDIR=	sysroot .WAIT bitfield bytemuck elf .WAIT endian
 
 .include <bolt.subdir.mk>
