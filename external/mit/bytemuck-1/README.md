@@ -58,3 +58,6 @@ check next to each implementation that the type has no padding.
 4. Replace `dist/` with the `.crate`'s `bytemuck-<version>/` directory, read the diff, and update
    this file. Check that the dependencies used without features are still none, in its
    `Cargo.toml`.
+
+This directory holds bytemuck's 1.x series, the versions Cargo treats as compatible. A 1.x update
+replaces `dist/` in place; a 2.x would go in a new `bytemuck-2/` beside it.
