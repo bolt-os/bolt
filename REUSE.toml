@@ -29,6 +29,14 @@ SPDX-FileCopyrightText = [
 ]
 SPDX-License-Identifier = "BSD-3-Clause"
 
+# bytemuck: any of three licenses, per dist/Cargo.toml and its LICENSE-* files. bolt uses it
+# under MIT, which is why it's in external/mit/.
+[[annotations]]
+path = "external/mit/bytemuck/dist/**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2019 Daniel \"Lokathor\" Gee"
+SPDX-License-Identifier = "Zlib OR Apache-2.0 OR MIT"
+
 # The generated configure script is under the FSF's unlimited permission.
 [[annotations]]
 path = "external/bsd/bmake/dist/configure"
