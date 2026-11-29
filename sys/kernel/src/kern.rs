@@ -4,7 +4,9 @@
 //! Machine-independent kernel code.
 
 pub mod console;
+pub mod cpu;
 mod panic;
+pub mod thread;
 
 use crate::arch::{self, Shutdown};
 use console::println;

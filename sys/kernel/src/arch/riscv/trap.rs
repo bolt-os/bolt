@@ -3,7 +3,7 @@
 
 use core::{arch::global_asm, mem::offset_of};
 
-use crate::arch::riscv::csr::Sstatus;
+use crate::{arch::riscv::csr::Sstatus, kern::cpu::Cpu};
 
 #[repr(C)]
 pub struct TrapFrame {
@@ -45,14 +45,14 @@ global_asm!(
     .endm
 
 
-    .macro load_trapframe
+    .macro load_trapframe from_user
         ld          t0, {TF_sstatus}(sp)
         ld          t1, {TF_sepc}(sp)
         csrw        sstatus, t0
         csrw        sepc, t1
     .set n, 0
     .rept 32
-    .if n != 0 && n != 2
+    .if n != 0 && n != 2 && (n != 3 || \from_user)
         load_reg    %n
     .endif
     .set n, n + 1
@@ -67,40 +67,54 @@ global_asm!(
     .p2align 2
     trap_handler:
     "#,
-    // `sscratch` is null while executing in supervisor mode, and contains
-    // the current threads `Thread` pointer while executin in user mode.
-    // We use this to determine which mode we came from.
+    // In the kernel, `tp` is the current thread and `gp` the current CPU's
+    // `Cpu`. `sscratch` is 0 while in the kernel, and holds this CPU's `Cpu`
+    // while in user mode, which tells us which mode we came from. It's per
+    // hart, like the `Cpu`, so its value never goes stale when a thread
+    // migrates.
     r#"
-        csrrw       tp, sscratch, tp
-        beqz        tp, .Ltrap_kernel
+        csrrw       gp, sscratch, gp
+        beqz        gp, .Ltrap_kernel
     "#,
-    // The trap came from user mode. We need to switch to the kernel's stack.
+    // The trap came from user mode, so `gp` is now the `Cpu`, and `sscratch`
+    // holds the user's `gp`. Park the user's `sp` in the `Cpu` and switch to
+    // the current thread's kernel stack. `store_trapframe` saves the user's
+    // `tp` with the other registers, but saves the `Cpu` pointer as `gp`, so
+    // the user's `gp` is put in its place afterwards.
     r#"
     .Ltrap_user:
-        sd          sp, {thread_scratch}(tp)
-        ld          sp, {thread_kstackp}(tp)
+        sd          sp, {cpu_scratch}(gp)
+        ld          sp, {cpu_kstack}(gp)
         addi        sp, sp, -{sizeof_trapframe}
         store_trapframe
-        ld          t0, {thread_scratch}(tp)
+        ld          t0, {cpu_scratch}(gp)
         sd          t0, {TF_sp}(sp)
         csrrw       t0, sscratch, zero
-        sd          t0, {TF_tp}(sp)
-    .option push
-    .option norelax
-        lla         gp, __global_pointer$
-    .option pop
+        sd          t0, {TF_gp}(sp)
+        ld          tp, {cpu_curthread}(gp)
         mv          a0, sp
         li          a1, 1
         call        {trap_dispatch}
-        csrw        sscratch, tp
-        load_trapframe
+    "#,
+    // `trap_dispatch` must return with interrupts disabled. Once `sscratch`
+    // is nonzero, a trap taken in the kernel would look as if it came from
+    // user mode. The thread may have migrated, so `gp` is the `Cpu` it's on
+    // now.
+    r#"
+        csrw        sscratch, gp
+        load_trapframe 1
         ld          sp, {TF_sp}(sp)
         sret
     "#,
-    // The trap came from supervisor mode. Get our thread pointer back in `tp`.
+    // The trap came from supervisor mode. Swap the `Cpu` pointer back into
+    // `gp` and 0 back into `sscratch`; `tp` is still the current thread.
+    //
+    // `gp` is left alone on the way out: if the thread was preempted in
+    // `trap_dispatch` and resumed on another CPU, the `gp` it trapped with
+    // belongs to the old CPU, and the one it has now is right.
     r#"
     .Ltrap_kernel:
-        csrrw       tp, sscratch, tp
+        csrrw       gp, sscratch, gp
         addi        sp, sp, -{sizeof_trapframe}
         store_trapframe
         li          t0, {SUM}
@@ -110,7 +124,7 @@ global_asm!(
         mv          a0, sp
         li          a1, 0
         call        {trap_dispatch}
-        load_trapframe
+        load_trapframe 0
         addi        sp, sp, {sizeof_trapframe}
         sret
 
@@ -118,11 +132,13 @@ global_asm!(
     .popsection
     .noaltmacro
     "#,
-    thread_scratch = const 0,
-    thread_kstackp = const 0,
+    // Placeholders until `Cpu` defines these fields.
+    cpu_scratch = const offset_of!(Cpu, scratch),
+    cpu_kstack = const offset_of!(Cpu, kstackp),
+    cpu_curthread = const offset_of!(Cpu, current_thread),
     sizeof_trapframe = const size_of::<TrapFrame>(),
     TF_sp = const offset_of!(TrapFrame, gpr) + 2 * 8,
-    TF_tp = const offset_of!(TrapFrame, gpr) + 4 * 8,
+    TF_gp = const offset_of!(TrapFrame, gpr) + 3 * 8,
     TF_sstatus = const offset_of!(TrapFrame, sstatus),
     TF_sepc = const offset_of!(TrapFrame, sepc),
     TF_scause = const offset_of!(TrapFrame, scause),

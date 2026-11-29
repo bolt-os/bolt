@@ -39,6 +39,10 @@
 //! Across the blocks of `_start`, `s10` holds `BOOTINFO`'s physical address;
 //! the other registers are scratch. `s10` is good only until `_vmstart`,
 //! after which physical addresses aren't mapped.
+//!
+//! `gp` and `tp` are 0 until `_vmstart`, which points them at the boot CPU's
+//! [`Cpu`] and the first thread, [`CPU0`] and [`THREAD0`], for the rest of
+//! the kernel.
 
 use core::arch::{global_asm, naked_asm};
 use core::mem::offset_of;
@@ -50,6 +54,8 @@ use super::mmu::{KERNEL_START, PAGE_SHIFT, PAGE_SIZE_2M, PTE_PPN_SHIFT, Pte};
 use super::sbi;
 use crate::arch::riscv::mmu::PAGE_SIZE;
 use crate::kern::console::println;
+use crate::kern::cpu::{CPU0, Cpu};
+use crate::kern::thread::THREAD0;
 
 /// What `_start` found out and set up, for the kernel to take over from.
 /// `_start` fills it in before paging, through its physical address, and
@@ -168,14 +174,13 @@ unsafe extern "C" fn _start() -> ! {
             csrc        sstatus, t0
             csrw        sscratch, zero
         "#,
-        // Load the global pointer. This must be done early since other address
-        // loads may be relative to it.
-        // Linker relaxations (which use `gp`) must be disabled for this load.
+        // In the kernel, `gp` is the current CPU and `tp` the current thread.
+        // They're set at `_vmstart`, once the kernel runs at the addresses it
+        // was linked for; until then, nothing may use them, and they're 0
+        // rather than whatever the firmware left.
         r#"
-        .option push
-        .option norelax
-            lla         gp, __global_pointer$
-        .option pop
+            mv          gp, zero
+            mv          tp, zero
 
             lla         t0, .Learly_trap
             csrw        stvec, t0
@@ -339,14 +344,17 @@ unsafe extern "C" fn _start() -> ! {
         "#,
         // Now we are executing in the higher half.
         // All addresses must be reloaded.
+        //
+        // The boot stack is `THREAD0`'s kernel stack, and this CPU is `CPU0`,
+        // running `THREAD0`. Both must be in place before `stvec` points at
+        // the trap handler, which relies on them.
         r#"
         .p2align 2
         _vmstart:
             lla         sp, __boot_stack_pointer
-        .option push
-        .option norelax
-            lla         gp, __global_pointer$
-        .option pop
+            lla         gp, {cpu0}
+            lla         tp, {thread0}
+            sd          sp, {cpu_kstackp}(gp)
             lla         t0, trap_handler
             csrw        stvec, t0
         "#,
@@ -439,6 +447,9 @@ unsafe extern "C" fn _start() -> ! {
         page_shift_sv39 = const Mode::Sv39.max_page_shift(),
         page_shift_sv48 = const Mode::Sv48.max_page_shift(),
         page_shift_sv57 = const Mode::Sv57.max_page_shift(),
+        cpu_kstackp = const offset_of!(Cpu, kstackp),
+        cpu0 = sym CPU0,
+        thread0 = sym THREAD0,
         check_paging_mode = sym check_paging_mode,
         relocate = sym relocate,
         startup = sym startup,
