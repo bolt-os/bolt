@@ -5,8 +5,11 @@ use core::{arch::global_asm, fmt, mem::offset_of};
 
 use super::ipl;
 use crate::{
-    arch::riscv::csr::{Cause, Scause, Sstatus},
-    kern::cpu::Cpu,
+    arch::riscv::csr::{Cause, Interrupt, Scause, Sip, Sstatus},
+    kern::{
+        self,
+        cpu::{self, Cpu},
+    },
 };
 
 #[repr(C)]
@@ -170,6 +173,9 @@ unsafe extern "C" fn trap_dispatch(tf: &mut TrapFrame, from_user: bool) {
         if unsafe { ipl::defer(intr) } {
             return;
         }
+        if interrupt(intr) {
+            return;
+        }
     }
 
     let mode = if from_user { "user" } else { "kernel" };
@@ -177,6 +183,23 @@ unsafe extern "C" fn trap_dispatch(tf: &mut TrapFrame, from_user: bool) {
         "unhandled trap from {mode} mode: {cause} (scause {:#x})\n{tf}",
         tf.scause
     );
+}
+
+/// Handles an interrupt the IPL doesn't hold off, at the interrupt's level.
+/// Returns `false` for one nothing handles yet.
+fn interrupt(intr: Interrupt) -> bool {
+    let _ipl = kern::ipl::raise(ipl::level(intr));
+    match intr {
+        Interrupt::SOFTWARE => {
+            // SAFETY: Clearing `SSIP` acknowledges the interrupt; the next
+            // IPI sets it again.
+            unsafe { Sip::clear(Sip::SSIP) };
+            let md = &cpu::current().md;
+            md.soft_interrupts.set(md.soft_interrupts.get() + 1);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// The registers' ABI names, by number.

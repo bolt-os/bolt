@@ -151,3 +151,45 @@ unsafe fn change(previous_ipl: Ipl, ipl: Ipl) {
         unsafe { arch::ipl::lowered(previous_ipl, ipl) };
     }
 }
+
+#[cfg(ktest)]
+mod tests {
+    use super::*;
+    use crate::kern::ktest::ktest;
+
+    ktest! {
+        fn raise_nests() {
+            let device = raise(Ipl::Device);
+            assert_eq!(current(), Ipl::Device);
+            {
+                let _high = raise(Ipl::High);
+                assert_eq!(current(), Ipl::High);
+            }
+            assert_eq!(current(), Ipl::Device);
+            drop(device);
+            assert_eq!(current(), Ipl::Low);
+        }
+
+        fn raise_below_changes_nothing() {
+            let _high = raise(Ipl::High);
+            {
+                let _sched = raise(Ipl::Sched);
+                assert_eq!(current(), Ipl::High);
+            }
+            assert_eq!(current(), Ipl::High);
+        }
+
+        fn set_moves_both_ways() {
+            // SAFETY: No guard is alive, and nothing else relies on the
+            // level in a test.
+            unsafe {
+                set(Ipl::Sched);
+                assert_eq!(current(), Ipl::Sched);
+                set(Ipl::Device);
+                assert_eq!(current(), Ipl::Device);
+                set(Ipl::Low);
+            }
+            assert_eq!(current(), Ipl::Low);
+        }
+    }
+}

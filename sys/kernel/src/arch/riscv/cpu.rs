@@ -18,6 +18,10 @@ pub struct CpuData {
     /// interrupts off (see `ipl`). Only this CPU's trap path and `ipl`, with
     /// interrupts disabled, change it.
     pub(super) ipl_masked: Cell<usize>,
+    /// How many software interrupts this CPU has taken: a statistic. IPIs
+    /// sent through SBI or an ACLINT arrive this way, but not those sent
+    /// through an IMSIC, which arrive as external interrupts.
+    pub(super) soft_interrupts: Cell<u64>,
 }
 
 impl CpuData {
@@ -26,6 +30,7 @@ impl CpuData {
         Self {
             hartid: Cell::new(0),
             ipl_masked: Cell::new(0),
+            soft_interrupts: Cell::new(0),
         }
     }
 }

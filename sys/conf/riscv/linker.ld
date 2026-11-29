@@ -33,6 +33,16 @@ SECTIONS {
     }
 
     .data.rel.ro : { *(.data.rel.ro .data.rel.ro.*) }
+
+    /*
+     * Kernel tests (kern::ktest), only in a kernel built for them. Nothing
+     * refers to the entries by name, so KEEP them from --gc-sections.
+     */
+    .ktest : ALIGN(8) {
+        __ktest_start = .;
+        KEEP(*(.ktest))
+        __ktest_end = .;
+    }
     .dynamic : { *(.dynamic) }
     .got : { *(.got) }
     .data : {

@@ -21,5 +21,7 @@ fn panic(info: &PanicInfo<'_>) -> ! {
         Some(loc) => println!("panic: {}\n    at {loc}", info.message()),
         None => println!("panic: {}", info.message()),
     }
+    #[cfg(ktest)]
+    super::ktest::panicked();
     arch::shutdown(Shutdown::Failure)
 }

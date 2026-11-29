@@ -103,9 +103,11 @@ macro_rules! csr {
 mod satp;
 mod scause;
 mod sie;
+mod sip;
 mod sstatus;
 
 pub use satp::{Mode, Satp};
 pub use scause::{Cause, Exception, Interrupt, Scause};
 pub use sie::Sie;
+pub use sip::Sip;
 pub use sstatus::{ExtStatus, Sstatus, Xlen};

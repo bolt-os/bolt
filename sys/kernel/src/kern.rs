@@ -8,6 +8,8 @@ pub mod cpu;
 mod panic;
 pub mod thread;
 pub mod ipl;
+#[cfg(ktest)]
+pub mod ktest;
 
 use crate::arch::{self, Shutdown};
 use console::println;
@@ -16,5 +18,10 @@ use console::println;
 /// run Rust code.
 pub fn main() -> ! {
     println!("bolt: hello");
+
+    // A kernel built for tests runs them, then powers off.
+    #[cfg(ktest)]
+    ktest::run();
+
     arch::shutdown(Shutdown::Success)
 }

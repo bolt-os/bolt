@@ -6,6 +6,9 @@
 #	../../make.py		build bolt (ELF, with debug info) and bolt.bin
 #				(the flat image firmware loads)
 #	../../make.py run	boot bolt.bin under QEMU
+#	../../make.py test	build a kernel with its tests (--cfg ktest), in
+#				its own object directory, and run them under
+#				QEMU (see src/kern/ktest.rs)
 #
 # The kernel crate, rooted at src/main.rs. Its code specific to an
 # architecture is in src/arch/<family>/, and the build files for it (the
@@ -24,6 +27,11 @@ CRATE=		bolt
 CRATE_TYPE=	bin
 CRATE_DEPS=	bitfield elf
 LDSCRIPT=	${CONFDIR}/linker.ld
+
+# The test kernel: `test` builds it with KTEST=yes in OBJDIR_SUFFIX=ktest.
+.if ${KTEST:Uno} == "yes"
+RUSTFLAGS+=	--cfg ktest
+.endif
 
 .include <bolt.rust.mk>
 
@@ -63,3 +71,20 @@ QEMUFLAGS+=	-D '${QEMU_LOGDIR}/qemu.log'
 run: .PHONY ${KERNEL_BIN}
 	${_Q}mkdir -p ${QEMU_LOGDIR}
 	${QEMU} ${QEMUFLAGS} -kernel ${KERNEL_BIN}
+
+#
+# Tests. The runner fails the run if any test fails, if the kernel stops
+# before reporting them all, or if it takes longer than KTEST_TIMEOUT
+# seconds.
+#
+KTEST_TIMEOUT?=	60
+
+test: .PHONY .MAKE
+	${_Q}cd ${.CURDIR} && ${MAKE} KTEST=yes OBJDIR_SUFFIX=ktest ktest-run
+
+.if ${KTEST:Uno} == "yes"
+ktest-run: .PHONY ${KERNEL_BIN}
+	${_Q}mkdir -p ${QEMU_LOGDIR}
+	${_Q}python3 ${SRCTOP}/share/mk/ktest.py ${KTEST_TIMEOUT} \
+	    ${QEMU} ${QEMUFLAGS} -kernel ${KERNEL_BIN}
+.endif

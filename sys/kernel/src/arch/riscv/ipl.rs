@@ -22,7 +22,7 @@ use crate::kern::ipl::{self, Ipl};
 
 /// The level an interrupt belongs to: it's held off at that level and
 /// above.
-fn level(intr: Interrupt) -> Ipl {
+pub(super) fn level(intr: Interrupt) -> Ipl {
     match intr {
         Interrupt::SOFTWARE => Ipl::High,
         Interrupt::TIMER => Ipl::Sched,
@@ -117,6 +117,13 @@ unsafe fn unmask(new: Ipl) {
     }
 }
 
+/// No interrupt is masked for the IPL, as at `Ipl::Low`: for the test
+/// harness, which checks every test leaves the CPU as it found it.
+#[cfg(ktest)]
+pub fn nothing_masked() -> bool {
+    ipl_masked() == 0
+}
+
 /// The interrupt's bit in `sie`.
 fn sie_bit(intr: Interrupt) -> usize {
     // `sie` has a bit for every interrupt code the hart can take.
@@ -141,4 +148,81 @@ fn ipl_masked() -> usize {
         )
     };
     bits
+}
+
+#[cfg(ktest)]
+mod tests {
+    use super::*;
+    use crate::arch::riscv::csr::Sip;
+    use crate::kern::ipl::raise;
+    use crate::kern::ktest::ktest;
+
+    /// Runs `f` with software interrupts enabled, then disables them again.
+    fn with_soft_interrupts(f: impl FnOnce()) {
+        // SAFETY: Only software interrupts are enabled, and the trap path
+        // handles them.
+        unsafe {
+            Sie::set(Sie::SSIE);
+            Sstatus::set(Sstatus::SIE);
+        }
+        f();
+        // SAFETY: Puts interrupts back as the test found them.
+        unsafe {
+            Sstatus::clear(Sstatus::SIE);
+            Sie::clear(Sie::SSIE);
+            Sip::clear(Sip::SSIP);
+        }
+    }
+
+    /// Makes a software interrupt pending on this CPU.
+    fn send_self() {
+        // SAFETY: S-mode may set `SSIP`; the trap path handles the interrupt.
+        unsafe { Sip::set(Sip::SSIP) };
+    }
+
+    fn taken() -> u64 {
+        cpu::current().md.soft_interrupts.get()
+    }
+
+    ktest! {
+        fn taken_when_not_held_off() {
+            with_soft_interrupts(|| {
+                let before = taken();
+                let _sched = raise(Ipl::Sched);
+                send_self();
+                assert_eq!(taken(), before + 1, "held off at Sched");
+            });
+        }
+
+        fn deferred_until_lowered() {
+            with_soft_interrupts(|| {
+                let before = taken();
+                let high = raise(Ipl::High);
+                send_self();
+                assert_eq!(taken(), before, "taken at High");
+                assert!(!Sie::read().contains(Sie::SSIE), "not masked in sie");
+                assert!(Sip::read().contains(Sip::SSIP), "no longer pending");
+                assert_eq!(ipl_masked(), Sie::SSIE.bits());
+
+                drop(high);
+                assert_eq!(taken(), before + 1, "not taken after lowering");
+                assert_eq!(ipl_masked(), 0);
+                assert!(Sie::read().contains(Sie::SSIE), "not unmasked in sie");
+            });
+        }
+
+        fn delivered_at_a_level_that_allows_it() {
+            with_soft_interrupts(|| {
+                let before = taken();
+                let sched = raise(Ipl::Sched);
+                let high = raise(Ipl::High);
+                send_self();
+                assert_eq!(taken(), before, "taken at High");
+
+                drop(high);
+                assert_eq!(taken(), before + 1, "not taken at Sched");
+                drop(sched);
+            });
+        }
+    }
 }
