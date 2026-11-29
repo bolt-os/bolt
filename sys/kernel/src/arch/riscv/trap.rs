@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // SPDX-FileCopyrightText:  2026 xvanc <xvanc@trpn.cc>
 
-use core::{arch::global_asm, mem::offset_of};
+use core::{arch::global_asm, fmt, mem::offset_of};
 
-use crate::{arch::riscv::csr::Sstatus, kern::cpu::Cpu};
+use crate::{
+    arch::riscv::csr::{Scause, Sstatus},
+    kern::cpu::Cpu,
+};
 
 #[repr(C)]
 pub struct TrapFrame {
@@ -147,6 +150,45 @@ global_asm!(
     trap_dispatch = sym trap_dispatch,
 );
 
-unsafe extern "C" fn trap_dispatch(_tf: *const TrapFrame, _from_userspace: bool) {
-    todo!();
+/// Handles a trap, called by `trap_handler` with the trap frame it saved.
+/// Returning resumes the trapped code with the frame's registers, `sepc`
+/// and `sstatus`.
+///
+/// # Safety
+///
+/// Only `trap_handler` calls this. It must return with interrupts disabled:
+/// see the exit path in `trap_handler`.
+unsafe extern "C" fn trap_dispatch(tf: &mut TrapFrame, from_user: bool) {
+    let cause = Scause::from_bits(tf.scause).cause();
+    let mode = if from_user { "user" } else { "kernel" };
+    panic!(
+        "unhandled trap from {mode} mode: {cause} (scause {:#x})\n{tf}",
+        tf.scause
+    );
+}
+
+/// The registers' ABI names, by number.
+const GPR_NAMES: [&str; 32] = [
+    "zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4",
+    "a5", "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4",
+    "t5", "t6",
+];
+
+impl fmt::Display for TrapFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(
+            f,
+            "    sepc {:#018x}  stval {:#018x}  sstatus {:#018x}",
+            self.sepc, self.stval, self.sstatus
+        )?;
+        // `x0` is never saved: it's always 0. No newline after the last row,
+        // so the caller decides what follows.
+        for (n, name) in GPR_NAMES.iter().enumerate().skip(1) {
+            write!(f, "    {name:>4} {:#018x}", self.gpr[n])?;
+            if n % 4 == 3 && n != 31 {
+                writeln!(f)?;
+            }
+        }
+        Ok(())
+    }
 }
