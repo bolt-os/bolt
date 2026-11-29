@@ -15,7 +15,10 @@ writes an entry to entrydir, one `key value` line each:
     srcdir   the directory its modules are in (for the sysroot's crates,
              the toolchain's rust-src library directory)
     edition  Rust edition
-    member   yes for the tree's crates, no for the sysroot's
+    sysroot  yes for the sysroot's crates (lib/sysroot), no for the rest
+    member   yes for crates of the tree's own, no for the sysroot's and
+             vendored crates (under external/), which rust-analyzer then
+             treats as libraries
     cfgfile  `rustc --print cfg` for its target and codegen flags
     dep      an in-tree crate it uses, by name (repeated)
     feature  an enabled feature (repeated)
@@ -55,8 +58,8 @@ def read_entry(path):
             entry[key].append(value)
         else:
             entry[key] = value
-    for key in ("name", "target", "root", "srcdir", "edition", "member",
-                "cfgfile"):
+    for key in ("name", "target", "root", "srcdir", "edition", "sysroot",
+                "member", "cfgfile"):
         if key not in entry:
             fail(f"{path}: no {key}")
     return entry
@@ -95,8 +98,8 @@ def main():
     entries = sorted((read_entry(p) for p in entrydir.iterdir()
                       if not p.name.endswith(".tmp")),
                      key=lambda e: (e["target"], e["name"]))
-    sysroot = [e for e in entries if e["member"] == "no"]
-    tree = [e for e in entries if e["member"] == "yes"]
+    sysroot = [e for e in entries if e["sysroot"] == "yes"]
+    tree = [e for e in entries if e["sysroot"] == "no"]
 
     libdirs = {e["srcdir"] for e in sysroot}
     if len(libdirs) != 1:

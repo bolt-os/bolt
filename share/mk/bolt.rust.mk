@@ -233,14 +233,24 @@ _RP_OUT=	${RUST_PROJECT_DIR}/${_RUST_TRIPLE}.${CRATE}
 _RP_DEPS=	${SYSROOT_DEPS}
 # Their modules reach outside the crate's own directory (#[path]).
 _RP_SRCDIR=	${RUST_LIBRARY}
+_RP_SYSROOT=	yes
 _RP_MEMBER=	no
 .else
 # rust-analyzer gives every crate the sysroot, as --sysroot does.
 _RP_DEPS=	${CRATE_DEPS}
-_RP_SRCDIR=	${SRCDIR}
+# The crate's own directory, which holds src/: not this one, for a crate
+# whose sources are elsewhere, such as under external/.
+_RP_SRCDIR=	${CRATE_ROOT:tA:H:H}
+_RP_SYSROOT=	no
+# Vendored crates are dependencies to rust-analyzer, not code we edit.
+.if !empty(_RP_SRCDIR:M${SRCTOP}/external/*)
+_RP_MEMBER=	no
+.else
 _RP_MEMBER=	yes
 .endif
+.endif
 _RP_LINES=	echo "name ${CRATE}";
+_RP_LINES+=	echo "sysroot ${_RP_SYSROOT}";
 _RP_LINES+=	echo "target ${_RUST_TRIPLE}";
 _RP_LINES+=	echo "root ${CRATE_ROOT:tA}";
 _RP_LINES+=	echo "srcdir ${_RP_SRCDIR}";
