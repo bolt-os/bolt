@@ -23,6 +23,10 @@
 #	RUSTFLAGS	extra rustc flags
 #	RUST_OPT	optimization level (default: 2)
 #	RUST_DEBUG	debug info level (default: limited, which has line tables)
+#	RUST_ASSERTIONS	yes (default) or no: debug_assert!s, overflow checks, and
+#			the standard library's checks of unsafe preconditions
+#			(ub_checks) in what the crate inlines from it. Not for
+#			the sysroot's own crates, which keep rust-lang's settings
 #	RUST_ERROR_FORMAT
 #			rustc's --error-format, usually given on the command
 #			line: human (default) or json, which rust-analyzer's
@@ -69,6 +73,10 @@ CRATE_ROOT?=	${SRCDIR}/src/lib.rs
 EDITION?=	2024
 RUST_OPT?=	2
 RUST_DEBUG?=	limited
+RUST_ASSERTIONS?= yes
+.if ${RUST_ASSERTIONS} != "yes" && ${RUST_ASSERTIONS} != "no"
+.error RUST_ASSERTIONS must be yes or no, not "${RUST_ASSERTIONS}"
+.endif
 
 #
 # The target: its name, flags and where its crates go.
@@ -126,8 +134,12 @@ _RUST_CRATEFLAGS+= -C link-arg=-T${LDSCRIPT:tA}
 _RUST_CRATEFLAGS+= ${LDFLAGS:@_f@-C link-arg=${_f}@}
 .endif
 
-# Codegen flags, which also decide some cfgs (debug_assertions).
+# Codegen flags, which also decide some cfgs (debug_assertions). Overflow
+# checks and ub_checks follow -C debug-assertions unless set themselves.
 _RUST_CODEGEN=	-C opt-level=${RUST_OPT} -C debuginfo=${RUST_DEBUG}
+.if !defined(SYSROOT_CRATE)
+_RUST_CODEGEN+=	-C debug-assertions=${RUST_ASSERTIONS}
+.endif
 
 _RUST_DIAGFLAGS= --color=${_BOLT_COLOR}
 .if !empty(RUST_ERROR_FORMAT)
