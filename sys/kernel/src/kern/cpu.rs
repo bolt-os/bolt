@@ -11,6 +11,7 @@
 use core::cell::Cell;
 
 use crate::arch::{self, CpuData};
+use crate::kern::ipl::Ipl;
 use crate::kern::thread::{THREAD0, Thread};
 
 /// One CPU's data.
@@ -26,6 +27,7 @@ pub struct Cpu {
     pub kstackp: Cell<usize>,
     /// The thread running on this CPU.
     pub current_thread: Cell<*const Thread>,
+    pub current_ipl: Cell<Ipl>,
     /// The architecture's part.
     pub md: CpuData,
 }
@@ -41,6 +43,7 @@ pub static CPU0: Cpu = Cpu {
     scratch: Cell::new(0),
     kstackp: Cell::new(0),
     current_thread: Cell::new(&raw const THREAD0),
+    current_ipl: Cell::new(Ipl::High),
     md: CpuData::new(),
 };
 

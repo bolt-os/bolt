@@ -3,8 +3,9 @@
 
 use core::{arch::global_asm, fmt, mem::offset_of};
 
+use super::ipl;
 use crate::{
-    arch::riscv::csr::{Scause, Sstatus},
+    arch::riscv::csr::{Cause, Scause, Sstatus},
     kern::cpu::Cpu,
 };
 
@@ -160,6 +161,17 @@ global_asm!(
 /// see the exit path in `trap_handler`.
 unsafe extern "C" fn trap_dispatch(tf: &mut TrapFrame, from_user: bool) {
     let cause = Scause::from_bits(tf.scause).cause();
+
+    // An interrupt the IPL holds off is masked until the IPL drops, and
+    // taken then.
+    if let Cause::Interrupt(intr) = cause {
+        // SAFETY: This is the trap path, with interrupts disabled, and the
+        // interrupt arrived on this CPU.
+        if unsafe { ipl::defer(intr) } {
+            return;
+        }
+    }
+
     let mode = if from_user { "user" } else { "kernel" };
     panic!(
         "unhandled trap from {mode} mode: {cause} (scause {:#x})\n{tf}",

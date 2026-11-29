@@ -7,6 +7,7 @@ pub mod console;
 pub mod cpu;
 mod panic;
 pub mod thread;
+pub mod ipl;
 
 use crate::arch::{self, Shutdown};
 use console::println;

@@ -9,8 +9,9 @@ mod sbi;
 mod csr;
 mod mmu;
 mod trap;
+pub mod ipl;
 
-pub use cpu::{CpuData, current_cpu};
+pub use cpu::{CpuData, current_cpu, current_ipl, set_current_ipl};
 pub use sbi::{console_write, shutdown};
 
 /// Stops this hart without powering off.
