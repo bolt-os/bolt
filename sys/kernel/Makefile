@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText:  2026 xvanc <xvanc@trpn.cc>
+#
+# The kernel.
+#
+#	../../make.py		build bolt (ELF, with debug info) and bolt.bin
+#				(the flat image firmware loads)
+#	../../make.py run	boot bolt.bin under QEMU
+#
+# The kernel crate, rooted at src/main.rs. Its code specific to an
+# architecture is in src/arch/<family>/, and the build files for it (the
+# linker script, and arch.mk, which says how QEMU runs the kernel) in
+# sys/conf/<family>/, both named by TARGET_CPUARCH.
+
+.include <bolt.env.mk>
+
+CONFDIR= ${SYSDIR}/conf/${TARGET_CPUARCH}
+.if !exists(${CONFDIR}/arch.mk)
+.error no kernel for ${TARGET_ARCH} (no sys/conf/${TARGET_CPUARCH}/arch.mk)
+.endif
+.include "${CONFDIR}/arch.mk"
+
+CRATE=		bolt
+CRATE_TYPE=	bin
+CRATE_DEPS=	bitfield elf
+LDSCRIPT=	${CONFDIR}/linker.ld
+
+.include <bolt.rust.mk>
+
+KERNEL_BIN=	${RUST_OUT}.bin
+
+all: ${KERNEL_BIN}
+
+#
+# The entry point applies only KERNEL_RELOCS, so any other relocation would
+# leave something unrelocated at run time; catch it here instead.
+#
+${KERNEL_BIN}: ${RUST_OUT}
+	${_ECHO} "OBJCOPY ${.TARGET:T}"
+	${_Q}rm -f ${.TARGET}
+	${_Q}${READOBJ} --relocs ${RUST_OUT} | \
+	    ${AWK} '$$2 ~ /^R_/ && $$2 !~ /^(${KERNEL_RELOCS:ts|})$$/ { print; bad = 1 } \
+		END { exit bad }' >${.TARGET}.badrelocs || \
+	    { echo "${RUST_OUT:T}: relocations the entry point can't apply:"; \
+	      cat ${.TARGET}.badrelocs; exit 1; } >&2
+	${_Q}rm -f ${.TARGET}.badrelocs
+	${_Q}${OBJCOPY} -O binary ${RUST_OUT} ${.TARGET}
+
+CLEANFILES+= ${KERNEL_BIN} ${KERNEL_BIN}.badrelocs
+
+#
+# Running under QEMU. The kernel powers the machine off when it's done, which
+# ends QEMU; its exit status says whether the run succeeded.
+#
+QEMU_LOGDIR?= ${OBJROOT}/logs
+
+QEMUFLAGS=	${QEMU_ARCHFLAGS}
+QEMUFLAGS+=	-serial mon:stdio
+QEMUFLAGS+=	-display none
+QEMUFLAGS+=	-d int,guest_errors
+QEMUFLAGS+=	-D '${QEMU_LOGDIR}/qemu.log'
+
+run: .PHONY ${KERNEL_BIN}
+	${_Q}mkdir -p ${QEMU_LOGDIR}
+	${QEMU} ${QEMUFLAGS} -kernel ${KERNEL_BIN}
