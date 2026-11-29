@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText:  2026 xvanc <xvanc@trpn.cc>
+#
+# For building outside the bolt tree, from the mirror. The tree builds the crate
+# with its Makefile and ignores this file.
+
+[package]
+name = "endian"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+description = "Integers stored in a fixed byte order, little- or big-endian"
+repository = "https://github.com/bolt-os/bolt"
+readme = "README.md"
+
+[features]
+# Pod and Zeroable for every type, for casting structures from bytes.
+bytemuck = ["dep:bytemuck"]
+
+[dependencies]
+bytemuck = { version = "1", default-features = false, optional = true }
