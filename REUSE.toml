@@ -12,6 +12,13 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 xvanc <xvanc@trpn.cc>"
 SPDX-License-Identifier = "BSD-3-Clause"
 
+# Cargo's lockfiles, which it writes itself, for the crates whose host tests have dependencies.
+[[annotations]]
+path = "**/Cargo.lock"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 xvanc <xvanc@trpn.cc>"
+SPDX-License-Identifier = "BSD-3-Clause"
+
 # bmake: BSD-3-Clause per dist/LICENSE; files with their own SPDX tags keep them.
 [[annotations]]
 path = "external/bsd/bmake/dist/**"

@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText:  2026 xvanc <xvanc@trpn.cc>
+#
+# For building outside the bolt tree, from the mirror, and for the crate's host
+# tests (`make test`). The tree builds the crate with its Makefile and ignores
+# this file.
+
+[package]
+name = "bolt-sync"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+description = "Synchronization primitives, generic over where they run"
+repository = "https://github.com/bolt-os/bolt"
+readme = "README.md"
+# Used from the mirror as a git dependency; not on crates.io yet.
+publish = false
+
+[lib]
+name = "sync"
+
+# loom only for its model-checking tests: RUSTFLAGS="--cfg loom" cargo test.
+# Host-only test tooling comes from crates.io, not external/.
+[target.'cfg(loom)'.dev-dependencies]
+loom = "0.7"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
