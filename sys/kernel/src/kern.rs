@@ -10,6 +10,7 @@ pub mod thread;
 pub mod ipl;
 #[cfg(ktest)]
 pub mod ktest;
+pub mod sync;
 
 use crate::arch::{self, Shutdown};
 use console::println;
