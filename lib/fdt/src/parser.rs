@@ -65,6 +65,21 @@ impl<'dtb> Parser<'dtb> {
         Ok(cells)
     }
 
+    /// Parse a value `count` cells long, the way `reg` and `ranges` give
+    /// addresses and sizes: no cells read as 0, and more than 2 don't fit.
+    pub fn parse_value(&mut self, count: u32) -> Result<u64> {
+        match count {
+            0 => Ok(0),
+            1 => Ok(self.bump()?.get() as u64),
+            2 => {
+                let hi = self.bump()?.get() as u64;
+                let lo = self.bump()?.get() as u64;
+                Ok((hi << 32) | lo)
+            }
+            _ => Err(Error::InvalidPropType),
+        }
+    }
+
     /// Parse a slice of bytes, returning a raw pointer
     ///
     /// Any padding bytes required to make `len` a multiple of 4 are pulled from the stream

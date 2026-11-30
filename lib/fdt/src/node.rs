@@ -246,7 +246,17 @@ impl<'f, 'dtb: 'f> Node<'f, 'dtb> {
     }
 
     pub fn reg(&self) -> Result<impl Iterator<Item = Result<Reg>> + '_> {
-        Ok(self.property("reg").into_iter().flat_map(|prop| {
+        let reg = self.property("reg");
+        if let Some(prop) = reg {
+            // Whole entries only: one cut short would read as the end of the
+            // list, and an entry of no cells as the same entry forever.
+            let CellCounts { address, size } = self.parent_cells;
+            let entry_size = (u64::from(address) + u64::from(size)) * 4;
+            if entry_size == 0 || !(prop.len() as u64).is_multiple_of(entry_size) {
+                return Err(Error::InvalidPropType);
+            }
+        }
+        Ok(reg.into_iter().flat_map(|prop| {
             let mut parser = prop.parser(self);
             core::iter::from_fn(move || match parser.parse() {
                 Ok(reg) => Some(Ok(reg)),

@@ -165,26 +165,18 @@ impl<'f, 'dtb: 'f> Parse<'f, 'dtb> for Range {
         if child_addr_cells > 3 || parent_addr_cells > 2 || size_cells > 2 {
             return Err(Error::InvalidPropType);
         }
+        // An entry of no cells would never move the parser on.
+        if child_addr_cells + parent_addr_cells + size_cells == 0 {
+            return Err(Error::InvalidPropType);
+        }
 
         let child_addr_hi = match child_addr_cells {
             3 => parser.parse::<u32>()? as u64,
             _ => 0,
         };
-        let child_addr = match child_addr_cells {
-            3 | 2 => parser.parse::<u64>()?,
-            1 => parser.parse::<u32>()? as u64,
-            _ => unreachable!(),
-        };
-        let parent_addr = match parent_addr_cells {
-            2 => parser.parse::<u64>()?,
-            1 => parser.parse::<u32>()? as u64,
-            _ => unreachable!(),
-        };
-        let size = match size_cells {
-            2 => parser.parse::<u64>()?,
-            1 => parser.parse::<u32>()? as u64,
-            _ => unreachable!(),
-        };
+        let child_addr = parser.parse_value(child_addr_cells.min(2))?;
+        let parent_addr = parser.parse_value(parent_addr_cells)?;
+        let size = parser.parse_value(size_cells)?;
 
         Ok(Self {
             child_addr,
@@ -209,21 +201,13 @@ impl<'f, 'dtb: 'f> Parse<'f, 'dtb> for Reg {
             size: size_cells,
         } = parser.node().parent_cell_counts();
 
-        if addr_cells > 2 || size_cells > 2 {
+        // An entry of no cells would never move the parser on.
+        if addr_cells > 2 || size_cells > 2 || addr_cells + size_cells == 0 {
             return Err(Error::InvalidPropType);
         }
 
-        let addr = match addr_cells {
-            2 => parser.parse::<u64>()?,
-            1 => parser.parse::<u32>()? as u64,
-            _ => return Err(Error::InvalidPropType),
-        };
-        let size = match size_cells {
-            2 => parser.parse::<u64>()?,
-            1 => parser.parse::<u32>()? as u64,
-            0 => 0,
-            _ => unreachable!(),
-        };
+        let addr = parser.parse_value(addr_cells)?;
+        let size = parser.parse_value(size_cells)?;
 
         Ok(Reg { addr, size })
     }
@@ -232,6 +216,7 @@ impl<'f, 'dtb: 'f> Parse<'f, 'dtb> for Reg {
 #[cfg(test)]
 mod tests {
     use super::Range;
+    use crate::Error;
     use crate::test_blob::Builder;
 
     /// A property is aligned only to a cell: two 8-byte properties in a row
@@ -302,5 +287,80 @@ mod tests {
             (range.child_addr, range.parent_addr, range.size),
             (0x1000, 0x8000_0000, 0x100)
         );
+    }
+
+    /// A count of 0 cells reads as 0, but an entry of no cells at all is an
+    /// error: reading such entries would never move on.
+    #[test]
+    fn ranges_zero_cells() {
+        let mut b = Builder::new();
+        b.begin("").cells("#address-cells", &[1]);
+        b.begin("bus")
+            .cells("#address-cells", &[1])
+            .cells("#size-cells", &[0])
+            .cells("ranges", &[0x1000, 0x2000])
+            .end();
+        b.end();
+        let blob = b.finish();
+        let fdt = blob.fdt();
+
+        let bus = fdt.find_node("/bus").unwrap();
+        let range = bus.try_property_as::<Range>("ranges").unwrap().unwrap();
+        assert_eq!(
+            (range.child_addr, range.parent_addr, range.size),
+            (0x1000, 0x2000, 0)
+        );
+
+        let mut b = Builder::new();
+        b.begin("")
+            .cells("#address-cells", &[0])
+            .cells("#size-cells", &[0]);
+        b.begin("nothing")
+            .cells("#address-cells", &[0])
+            .cells("#size-cells", &[0])
+            .cells("ranges", &[0x1000])
+            .end();
+        b.end();
+        let blob = b.finish();
+        let fdt = blob.fdt();
+        let nothing = fdt.find_node("/nothing").unwrap();
+        assert_eq!(
+            nothing.try_property_as::<Range>("ranges").map(|_| ()),
+            Err(Error::InvalidPropType)
+        );
+    }
+
+    /// A `reg` that stops partway into an entry is an error, not a shorter
+    /// list.
+    #[test]
+    fn reg_truncated() {
+        let mut b = Builder::new();
+        b.begin("")
+            .cells("#address-cells", &[2])
+            .cells("#size-cells", &[2]);
+        b.begin("dev").cells("reg", &[0x0, 0x1000_0000, 0x0]).end();
+        b.end();
+        let blob = b.finish();
+        let fdt = blob.fdt();
+
+        let dev = fdt.find_node("/dev").unwrap();
+        assert_eq!(dev.reg().map(|_| ()), Err(Error::InvalidPropType));
+    }
+
+    /// With no address or size cells, a `reg` entry takes no cells: reading
+    /// entries would yield the same one forever.
+    #[test]
+    fn reg_zero_cells() {
+        let mut b = Builder::new();
+        b.begin("")
+            .cells("#address-cells", &[0])
+            .cells("#size-cells", &[0]);
+        b.begin("dev").cells("reg", &[0x1]).end();
+        b.end();
+        let blob = b.finish();
+        let fdt = blob.fdt();
+
+        let dev = fdt.find_node("/dev").unwrap();
+        assert_eq!(dev.reg().map(|_| ()), Err(Error::InvalidPropType));
     }
 }
