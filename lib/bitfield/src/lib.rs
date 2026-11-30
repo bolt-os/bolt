@@ -97,6 +97,11 @@ macro_rules! bitfield {
             pub const fn contains(self, rhs: Self) -> bool {
                 self.0 & rhs.0 == rhs.0
             }
+
+            /// Whether any bit of `rhs` is set.
+            pub const fn intersects(self, rhs: Self) -> bool {
+                self.0 & rhs.0 != 0
+            }
         }
 
         // The layout's checks, which fail the build.
