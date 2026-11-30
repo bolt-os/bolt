@@ -1,3 +1,6 @@
-/target
-/Cargo.lock
-/src/main.rs
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText:  2023-2026 xvanc <xvanc@trpn.cc>
+
+# Cargo's output, for builds from the mirror.
+target/
+Cargo.lock

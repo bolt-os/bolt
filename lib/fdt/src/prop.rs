@@ -1,20 +1,23 @@
-/*
- * Copyright (c) 2023 xvanc and contributors
- * SPDX-License-Identifier: BSD-3-Clause
- */
+// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-FileCopyrightText:  2023-2026 xvanc <xvanc@trpn.cc>
 
 use crate::{Cell, Error, Node, Parse, PropParser, Result};
 use core::{fmt, mem::size_of, ptr::NonNull};
-use libsa::endian::u64_be;
+use endian::u64_be;
 
 /// Node Property
 #[derive(Clone, Copy)]
 pub struct Prop<'dtb> {
     pub name: &'dtb str,
+    /// The property's bytes, in the blob. The pointer can reach the padding
+    /// to the next cell too, for [`as_cell_slice`](Prop::as_cell_slice).
     pub(crate) data: NonNull<[u8]>,
 }
 
+// SAFETY: `data` is a read-only view of the blob, borrowed for 'dtb, so a
+// Prop is as Send and Sync as a `&'dtb [u8]`.
 unsafe impl Send for Prop<'_> {}
+// SAFETY: As for Send.
 unsafe impl Sync for Prop<'_> {}
 
 impl fmt::Debug for Prop<'_> {
@@ -48,11 +51,15 @@ impl<'dtb> Prop<'dtb> {
     }
 
     pub fn as_slice(self) -> &'dtb [u8] {
+        // SAFETY: `data` points into the blob, borrowed for 'dtb.
         unsafe { self.data.as_ref() }
     }
 
     pub fn as_cell_slice(self) -> &'dtb [Cell] {
-        let ptr = NonNull::slice_from_raw_parts(self.data.cast::<Cell>(), (self.len() + 3) / 4);
+        let ptr = NonNull::slice_from_raw_parts(self.data.cast::<Cell>(), self.len().div_ceil(4));
+        // SAFETY: A property's bytes start on a cell and are padded to the
+        // next one, and `data` was made from those cells, so it can reach
+        // them all. A Cell is any 4 bytes.
         unsafe { ptr.as_ref() }
     }
 

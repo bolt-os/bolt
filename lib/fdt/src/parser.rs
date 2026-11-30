@@ -1,7 +1,5 @@
-/*
- * Copyright (c) 2023 xvanc and contributors
- * SPDX-License-Identifier: BSD-3-Clause
- */
+// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-FileCopyrightText:  2023-2026 xvanc <xvanc@trpn.cc>
 
 use crate::{Cell, Error, Fdt, Node, Prop, Result, node::NodeOrProp};
 #[cfg(feature = "alloc")]
@@ -69,7 +67,7 @@ impl<'dtb> Parser<'dtb> {
     /// The returned pointer retains provenance over the padding bytes, if any, so that it
     /// may safely be cast back to a `[Cell]` for parsing.
     pub(crate) fn parse_bytes_raw(&mut self, len: usize) -> Result<NonNull<[u8]>> {
-        let cells = self.parse_cells((len + 3) / 4)?;
+        let cells = self.parse_cells(len.div_ceil(4))?;
         // Create a pointer with provenance for all bytes of `cells`.
         let ptr = NonNull::from(bytemuck::cast_slice::<_, u8>(cells));
         // Truncate the length to the requested number of bytes, but retain the provenance.
@@ -83,6 +81,8 @@ impl<'dtb> Parser<'dtb> {
     /// but not returned in the result.
     pub fn parse_bytes(&mut self, len: usize) -> Result<&'dtb [u8]> {
         let cells = self.parse_bytes_raw(len)?;
+        // SAFETY: The pointer comes from a slice of the blob, borrowed for
+        // 'dtb, and covers no more than its first `len` bytes.
         Ok(unsafe { cells.as_ref() })
     }
 
@@ -241,6 +241,7 @@ impl<'f, 'dtb: 'f> Parse<'f, 'dtb> for &'dtb str {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<'f, 'dtb: 'f, T: Parse<'f, 'dtb>> Parse<'f, 'dtb> for Vec<T> {
     fn parse(parser: &mut PropParser<'f, 'dtb>) -> Result<Self> {
         parser.parse_to_end()

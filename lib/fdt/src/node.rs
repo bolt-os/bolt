@@ -1,7 +1,5 @@
-/*
- * Copyright (c) 2023 xvanc and contributors
- * SPDX-License-Identifier: BSD-3-Clause
- */
+// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-FileCopyrightText:  2023-2026 xvanc <xvanc@trpn.cc>
 
 use crate::{
     Cell, Error, Fdt, Prop, Result,
@@ -195,7 +193,7 @@ impl<'f, 'dtb: 'f> Node<'f, 'dtb> {
 impl<'f, 'dtb: 'f> Node<'f, 'dtb> {
     pub fn is_enabled(&self) -> bool {
         self.property_as::<&str>("status")
-            .map_or(true, |s| matches!(s, "ok" | "okay"))
+            .is_none_or(|s| matches!(s, "ok" | "okay"))
     }
 
     pub fn is_compatible(&self, matches: &str) -> bool {

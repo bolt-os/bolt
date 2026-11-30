@@ -1,16 +1,34 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText:  2023-2026 xvanc <xvanc@trpn.cc>
+#
+# For building outside the bolt tree, from the mirror. The tree builds the crate
+# with its Makefile and ignores this file.
+
 [package]
-name = "fdt"
+name = "bolt-fdt"
 version = "0.1.0"
 edition = "2021"
 license = "BSD-3-Clause"
-license_file = "./LICENSE"
+description = "Flattened device tree (DTB) parsing, in place"
+repository = "https://github.com/bolt-os/bolt"
+readme = "README.md"
+# Used from the mirror as a git dependency; not on crates.io yet.
+publish = false
+
+[lib]
+name = "fdt"
 
 [features]
 default = ["alloc"]
+# Parsing a property into a Vec.
 alloc = []
-anyhow = ["dep:anyhow"]
 
 [dependencies]
-anyhow = { version = "1.0", default-features = false, optional = true }
-bytemuck = { version = "1.14.0", features = ["derive"] }
-libsa = { git = "https://github.com/bolt-os/libsa.git", features = ["bytemuck"] }
+bytemuck = { version = "1", default-features = false }
+endian = { package = "bolt-endian", path = "../endian", features = ["bytemuck"] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"

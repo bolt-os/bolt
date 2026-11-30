@@ -1,8 +1,7 @@
-/*
- * Copyright (c) 2023 xvanc and contributors
- * SPDX-License-Identifier: BSD-3-Clause
- */
+// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-FileCopyrightText:  2023-2026 xvanc <xvanc@trpn.cc>
 
+#![doc = include_str!("../README.md")]
 #![no_std]
 
 #[cfg(feature = "alloc")]
@@ -16,8 +15,8 @@ pub use node::Node;
 pub use parser::{Parse, PropParser};
 pub use prop::Prop;
 
-use core::mem::size_of;
-use libsa::endian::{u32_be, u64_be};
+use core::{fmt, mem::size_of};
+use endian::{u32_be, u64_be};
 use parser::{FDT_BEGIN_NODE, Parser};
 
 pub type Result<T, E = Error> = core::result::Result<T, E>;
@@ -48,15 +47,30 @@ impl From<bytemuck::PodCastError> for Error {
     }
 }
 
-#[cfg(feature = "anyhow")]
-impl From<Error> for anyhow::Error {
-    fn from(error: Error) -> Self {
-        anyhow::anyhow!("{error:?}")
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::InvalidData(error) => write!(f, "invalid data: {error}"),
+            Error::InvalidHeader => f.write_str("not a device tree: bad magic number"),
+            Error::InvalidSlice => f.write_str("the slice isn't the size the header gives"),
+            Error::InvalidPropType => f.write_str("property isn't of the type asked for"),
+            Error::InvalidUtf8 => f.write_str("string isn't valid UTF-8"),
+            Error::MalformedDtb => f.write_str("malformed device tree"),
+            Error::NoData => f.write_str("no data left"),
+            Error::NotFound => f.write_str("node or property not found"),
+            Error::UnexpectedEndOfStream => f.write_str("unexpected end of the structure block"),
+            Error::UnexpectedCell { expected, found } => {
+                write!(f, "expected token {expected:#x}, found {found:#x}")
+            }
+            Error::UnsupportedVersion => f.write_str("unsupported device tree version"),
+        }
     }
 }
 
+impl core::error::Error for Error {}
+
 #[repr(C)]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug)]
 pub struct FdtHeader {
     pub magic: u32_be,
     pub total_size: u32_be,
@@ -69,6 +83,12 @@ pub struct FdtHeader {
     pub string_size: u32_be,
     pub struct_size: u32_be,
 }
+
+// SAFETY: FdtHeader is #[repr(C)] and made only of u32_be, which is Pod, so
+// it has no padding, and any bytes and all zeros are valid.
+unsafe impl bytemuck::Zeroable for FdtHeader {}
+// SAFETY: As for Zeroable.
+unsafe impl bytemuck::Pod for FdtHeader {}
 
 impl FdtHeader {
     pub fn new(bytes: &[u8]) -> Result<&FdtHeader, Error> {
@@ -118,9 +138,13 @@ impl<'dtb> Fdt<'dtb> {
     ///
     /// This function errors for the same reasons as [`Fdt::new()`].
     pub unsafe fn from_ptr(ptr: *const u8) -> Result<Fdt<'dtb>, Error> {
-        let header_bytes = core::slice::from_raw_parts(ptr, size_of::<FdtHeader>());
+        // SAFETY: The caller's obligation: the blob is readable, which
+        // includes its header.
+        let header_bytes = unsafe { core::slice::from_raw_parts(ptr, size_of::<FdtHeader>()) };
         let header = FdtHeader::new(header_bytes)?;
-        let dtb = core::slice::from_raw_parts(ptr, header.total_size.get() as usize);
+        // SAFETY: The caller's obligation: the blob is readable for the size
+        // its header gives.
+        let dtb = unsafe { core::slice::from_raw_parts(ptr, header.total_size.get() as usize) };
         Self::new_(header, dtb)
     }
 
@@ -200,7 +224,7 @@ impl<'dtb> Fdt<'dtb> {
     where
         'dtb: 'f,
     {
-        let prop_name = path.split('/').last().ok_or(Error::NotFound)?;
+        let prop_name = path.rsplit('/').next().ok_or(Error::NotFound)?;
         let path_len = prop_name.as_ptr() as usize - path.as_ptr() as usize;
         let path = &path[..path_len];
 
@@ -213,7 +237,7 @@ impl<'dtb> Fdt<'dtb> {
     where
         'dtb: 'f,
     {
-        let prop_name = path.split('/').last()?;
+        let prop_name = path.rsplit('/').next()?;
         let path_len = prop_name.as_ptr() as usize - path.as_ptr() as usize;
         let path = &path[..path_len];
 
@@ -224,8 +248,14 @@ impl<'dtb> Fdt<'dtb> {
 
 /// Memory Reservation Block Entry
 #[repr(C)]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug)]
 pub struct MemoryReservation {
     pub addr: u64_be,
     pub size: u64_be,
 }
+
+// SAFETY: MemoryReservation is #[repr(C)] and made only of u64_be, which is
+// Pod, so it has no padding, and any bytes and all zeros are valid.
+unsafe impl bytemuck::Zeroable for MemoryReservation {}
+// SAFETY: As for Zeroable.
+unsafe impl bytemuck::Pod for MemoryReservation {}
