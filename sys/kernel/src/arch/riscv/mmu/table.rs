@@ -124,8 +124,7 @@ impl Pte {
     ///
     /// A leaf has any of `R`, `W` and `X` set; any other valid entry is a link to the next table.
     pub const fn is_leaf(self) -> bool {
-        const RWX: Pte = Pte::R.union(Pte::W).union(Pte::X);
-        self.intersection(RWX).bits() != 0
+        self.intersects(Self::R.union(Self::W).union(Self::X))
     }
 
     /// The frame the entry points to: a page's, or the next table's.
@@ -580,14 +579,8 @@ mod tests {
         fn alloc_table(&mut self) -> Result<PhysAddr, AllocError> {
             let table = self.pool.get(self.next).ok_or(AllocError)?;
             self.next += 1;
-            Ok(image_phys(table))
+            Ok(mmu::image_to_phys(table))
         }
-    }
-
-    /// The physical address of a static in the image.
-    fn image_phys<T>(value: &'static T) -> PhysAddr {
-        let va = (value as *const T).addr();
-        PhysAddr::new(va.wrapping_sub(mmu::info().kern_vmoffset))
     }
 
     // Changing the tests' own trees, which no hart walks, so any change is safe. The test of the
@@ -830,9 +823,10 @@ mod tests {
             let mut tree = unsafe { PageTable::from_root(info.root_ptable, info.paging_mode) };
             let va = mmu::kmap_range().start;
             let size = PageSize::Size4K;
+            let frame = mmu::image_to_phys(&PAGE);
             // SAFETY: The kernel map is empty, and the page is a static of the test's, which
             // nothing else uses.
-            unsafe { tree.map(va, image_phys(&PAGE), size, KERNEL_RW, &mut tables) }.unwrap();
+            unsafe { tree.map(va, frame, size, KERNEL_RW, &mut tables) }.unwrap();
             mmu::flush_local(va);
 
             let mapped = core::ptr::with_exposed_provenance::<AtomicU64>(va.as_usize());

@@ -40,9 +40,12 @@ all: ${KERNEL_BIN}
 
 #
 # The entry point applies only KERNEL_RELOCS, so any other relocation would
-# leave something unrelocated at run time; catch it here instead.
+# leave something unrelocated at run time; catch it here instead. Likewise a
+# section outside the part of the image the kernel maps with its permissions
+# (see the linker script) would fault, or be writable or executable where it
+# shouldn't be.
 #
-${KERNEL_BIN}: ${RUST_OUT}
+${KERNEL_BIN}: ${RUST_OUT} ${CONFDIR}/image-layout.awk
 	${_ECHO} "OBJCOPY ${.TARGET:T}"
 	${_Q}rm -f ${.TARGET}
 	${_Q}${READOBJ} --relocs ${RUST_OUT} | \
@@ -51,6 +54,9 @@ ${KERNEL_BIN}: ${RUST_OUT}
 	    { echo "${RUST_OUT:T}: relocations the entry point can't apply:"; \
 	      cat ${.TARGET}.badrelocs; exit 1; } >&2
 	${_Q}rm -f ${.TARGET}.badrelocs
+	${_Q}{ ${NM} ${RUST_OUT}; echo --; \
+	    ${READOBJ} --elf-output-style=GNU --sections ${RUST_OUT}; } | \
+	    ${AWK} -f ${CONFDIR}/image-layout.awk
 	${_Q}${OBJCOPY} -O binary ${RUST_OUT} ${.TARGET}
 
 CLEANFILES+= ${KERNEL_BIN} ${KERNEL_BIN}.badrelocs

@@ -12,6 +12,7 @@ pub use table::{
     TableAlloc,
 };
 
+use core::alloc::AllocError;
 use core::arch::asm;
 use core::ops::Range;
 use core::ptr;
@@ -108,8 +109,13 @@ pub(super) fn info() -> &'static MmuInfo {
     unsafe { &*(&raw const MMU_INFO) }
 }
 
-/// Reports what `_start` set up. It allocates nothing, so it can come before the page allocator.
+/// Finishes what `_start` set up, and reports it.
+///
+/// It remaps the image with each part's own permissions (see `remap_image`). It allocates nothing,
+/// so it can come before the page allocator.
 pub fn bootstrap() {
+    remap_image();
+
     let info = info();
     let dmap = info.dmap_offset.as_usize();
     let image = kernel_image();
@@ -145,6 +151,105 @@ pub fn bootstrap() {
     );
 }
 
+// The image's parts, which the linker script starts on pages (see linker.ld).
+unsafe extern "C" {
+    static __image_start: u8;
+    static __text_end: u8;
+    static __rodata_end: u8;
+    static __boot_stack_guard: u8;
+    static __image_ptables_start: u8;
+    static __image_ptables_end: u8;
+    static __image_end: u8;
+}
+
+/// Remaps the image in 4 KiB pages, each part with only the permissions it needs.
+///
+/// `_start` maps the image, and the rest of its last 2 MiB page, readable, writable and executable
+/// in 2 MiB pages. This splits those pages with the tables the linker script sets aside, then maps
+/// the code read and execute, the read-only data read-only, and the rest read and write. The
+/// read-only data includes the RELRO sections, which `_start` has already relocated. The guard
+/// page below the boot stack and everything past the image are left unmapped.
+fn remap_image() {
+    const CODE: Pte = Pte::R.union(Pte::X).union(Pte::G).union(Pte::A);
+    const READ_ONLY: Pte = Pte::R.union(Pte::G).union(Pte::A);
+    const WRITABLE: Pte = Pte::R
+        .union(Pte::W)
+        .union(Pte::G)
+        .union(Pte::A)
+        .union(Pte::D);
+
+    let image_start = (&raw const __image_start).addr();
+    let text_end = (&raw const __text_end).addr();
+    let rodata_end = (&raw const __rodata_end).addr();
+    let stack_guard = (&raw const __boot_stack_guard).addr();
+    let image_end = (&raw const __image_end).addr();
+    let mapped_end = image_end.next_multiple_of(PageSize::Size2M.bytes());
+
+    let info = info();
+    // SAFETY: The root is the kernel's own, and every table below it is in the image, which the
+    // direct map covers. Only this hart runs yet, and nothing else changes the tree.
+    let mut tree = unsafe { PageTable::from_root(info.root_ptable, info.paging_mode) };
+    let mut tables = ImageTables {
+        next: image_to_phys(&raw const __image_ptables_start),
+        end: image_to_phys(&raw const __image_ptables_end),
+    };
+
+    for va in (image_start..mapped_end).step_by(PageSize::Size2M.bytes()) {
+        tree.split(VirtAddr::new(va), &mut tables)
+            .expect("can't split the image's 2 MiB pages");
+    }
+
+    for va in (image_start..mapped_end).step_by(PAGE_SIZE) {
+        let page = VirtAddr::new(va);
+        let flags = if va < text_end {
+            Some(CODE)
+        } else if va < rodata_end {
+            Some(READ_ONLY)
+        } else if va == stack_guard || va >= image_end {
+            None
+        } else {
+            Some(WRITABLE)
+        };
+        // SAFETY: Each page keeps its frame, and loses only what nothing uses: no code writes
+        // the image's code or read-only data, the RELRO sections included, once `_start` has
+        // relocated them; nothing executes data; and nothing reaches the guard page or past the
+        // image's end.
+        let result = unsafe {
+            match flags {
+                Some(flags) => tree.protect(page, PageSize::Size4K, flags),
+                None => tree.unmap(page, PageSize::Size4K),
+            }
+        };
+        result.expect("can't remap the image");
+    }
+
+    flush_local_all();
+}
+
+/// The tables the linker script sets aside at the end of the image, for [`remap_image`].
+struct ImageTables {
+    next: PhysAddr,
+    end: PhysAddr,
+}
+
+// SAFETY: The tables are in `.bss`, which `_start` clears, and in the image, which the direct
+// map covers; each is handed out once, and nothing else uses them.
+unsafe impl TableAlloc for ImageTables {
+    fn alloc_table(&mut self) -> Result<PhysAddr, AllocError> {
+        if self.next >= self.end {
+            return Err(AllocError);
+        }
+        let table = self.next;
+        self.next = self.next + PAGE_SIZE;
+        Ok(table)
+    }
+}
+
+/// The physical address of `ptr`, a pointer into the image.
+pub(super) fn image_to_phys<T>(ptr: *const T) -> PhysAddr {
+    PhysAddr::new(ptr.addr().wrapping_sub(info().kern_vmoffset))
+}
+
 /// User space: from [`USER_START`] to the top of the lower half, which depends on the mode.
 pub fn user_range() -> Range<VirtAddr> {
     USER_START..VirtAddr::new(1 << (info().paging_mode.virt_addr_bits() - 1))
@@ -167,6 +272,13 @@ pub fn flush_local(va: VirtAddr) {
     // SAFETY: `sfence.vma` only drops cached translations and orders page-table accesses; the
     // next access walks the tables again.
     unsafe { asm!("sfence.vma {}, zero", in(reg) va.as_usize(), options(nostack)) };
+}
+
+/// Flushes this hart's whole TLB, after mappings in a tree this hart uses changed. Other harts
+/// aren't told.
+pub fn flush_local_all() {
+    // SAFETY: As for `flush_local`.
+    unsafe { asm!("sfence.vma zero, zero", options(nostack)) };
 }
 
 /// The end of the physical memory the direct map covers: every address below it has a pointer,
@@ -201,14 +313,64 @@ pub fn ptr_to_phys<T>(ptr: *const T) -> Option<PhysAddr> {
 
 /// The physical memory the kernel image is mapped from, `.bss` included.
 ///
-/// It's rounded up to the 2 MiB pages the image is mapped in: the rest of the last page is mapped
-/// writable and executable with the image, so it mustn't be handed out as free memory.
+/// The linker script ends the image on a page. [`bootstrap`] unmaps the rest of the last 2 MiB
+/// page `_start` mapped it in, so that memory is free for the page allocator.
 pub fn kernel_image() -> Range<PhysAddr> {
-    unsafe extern "C" {
-        static __image_start: u8;
-        static __image_end: u8;
-    }
     let size = (&raw const __image_end).addr() - (&raw const __image_start).addr();
     let start = info().kern_paddr;
-    start..(start + size).align_up(PageSize::Size2M.bytes())
+    start..start + size
+}
+
+#[cfg(ktest)]
+mod tests {
+    use super::*;
+    use crate::kern::ktest::ktest;
+
+    unsafe extern "C" {
+        static __ktest_start: u8;
+    }
+
+    /// The kernel's own tree, to look things up in.
+    fn kernel_tree() -> PageTable {
+        let info = info();
+        // SAFETY: The root is the kernel's own, in the direct map. The tests only translate
+        // through it.
+        unsafe { PageTable::from_root(info.root_ptable, info.paging_mode) }
+    }
+
+    /// The entry of the 4 KiB page that maps `ptr`, or `None` if it isn't mapped.
+    fn entry<T>(tree: &PageTable, ptr: *const T) -> Option<Pte> {
+        let (pa, size, pte) = tree.translate(VirtAddr::new(ptr.addr()))?;
+        assert_eq!(
+            size,
+            PageSize::Size4K,
+            "the image is still mapped in large pages"
+        );
+        assert_eq!(pa, image_to_phys(ptr));
+        Some(pte)
+    }
+
+    ktest! {
+        fn image_parts_have_their_permissions() {
+            let tree = kernel_tree();
+            let code = entry(&tree, &raw const __image_start).unwrap();
+            assert!(code.contains(Pte::R.union(Pte::X)) && !code.contains(Pte::W));
+            let read_only = entry(&tree, &raw const __text_end).unwrap();
+            assert!(read_only.contains(Pte::R) && !read_only.intersects(Pte::W.union(Pte::X)));
+            // `.ktest` is RELRO: written by the relocations, then read-only.
+            let relro = entry(&tree, &raw const __ktest_start).unwrap();
+            assert!(relro.contains(Pte::R) && !relro.intersects(Pte::W.union(Pte::X)));
+            let writable = entry(&tree, &raw const MMU_INFO).unwrap();
+            assert!(writable.contains(Pte::R.union(Pte::W)) && !writable.contains(Pte::X));
+        }
+
+        fn guard_page_and_past_the_image_are_unmapped() {
+            let tree = kernel_tree();
+            let guard = &raw const __boot_stack_guard;
+            assert_eq!(entry(&tree, guard), None);
+            assert!(entry(&tree, guard.wrapping_add(PAGE_SIZE)).is_some());
+            assert_eq!(entry(&tree, &raw const __image_end), None);
+            assert!(entry(&tree, (&raw const __image_end).wrapping_sub(1)).is_some());
+        }
+    }
 }
