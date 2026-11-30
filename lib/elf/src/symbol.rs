@@ -133,11 +133,11 @@ impl Sym {
 
     /// Returns the symbol's value
     ///
-    /// This value is interpreted slightly differently depending on the [type](FileType) of file:
+    /// This value is interpreted slightly differently depending on the [type](crate::ElfType) of file:
     ///
     /// - Relocatable files:
-    ///   An offset from the begging of the symbol's associated [`section`].
-    ///   If the symbol refers to the common section (see [`is_common()`]), this value instead
+    ///   An offset from the begging of the symbol's associated [`section`](Symbol::section).
+    ///   If the symbol refers to the common section (see [`is_common()`](Self::is_common)), this value instead
     ///   holds alignment constraints for the symbol.
     ///
     /// - Executable and Shared Object files:
@@ -256,8 +256,8 @@ pub enum Binding {
     Global,
     /// Weak Symbols
     ///
-    /// Weak symbols behave like [`Global`] symbols, but with a lower precedence.
-    /// If a [`Global`] or COMMON symbol is defined with the same name, an error will not
+    /// Weak symbols behave like [`Global`](Binding::Global) symbols, but with a lower precedence.
+    /// If a [`Global`](Binding::Global) or COMMON symbol is defined with the same name, an error will not
     /// occur and the non-weak definition will be used.
     ///
     /// The link editor does *not* resolve undefined weak symbols from loaded archive libraries.
