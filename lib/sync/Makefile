@@ -16,9 +16,20 @@
 
 CARGO?=		cargo
 _CARGO_DIR=	${.OBJDIR}/cargo
+# Meta mode captures the output, so neither cargo nor the test harness sees a
+# terminal: both are told whether to color, as rustc is (bolt.init.mk). Miri
+# compiles the tests again itself, so it's told through MIRIFLAGS. Under Miri
+# the harness's own output stays plain anyway: it reads the terminal's
+# terminfo for its colors, which Miri's isolation doesn't let it open.
+_CARGO_COLOR=	--color=${_BOLT_COLOR}
+_TEST_COLOR=	-- --color=${_BOLT_COLOR}
+_MIRI_COLOR=	MIRIFLAGS="--color=${_BOLT_COLOR} $${MIRIFLAGS}"
 
 test: .PHONY
-	${_Q}cd ${.CURDIR} && CARGO_TARGET_DIR=${_CARGO_DIR}/test ${CARGO} test
-	${_Q}cd ${.CURDIR} && CARGO_TARGET_DIR=${_CARGO_DIR}/miri ${CARGO} miri test
+	${_Q}cd ${.CURDIR} && CARGO_TARGET_DIR=${_CARGO_DIR}/test \
+	    ${CARGO} test ${_CARGO_COLOR} ${_TEST_COLOR}
+	${_Q}cd ${.CURDIR} && CARGO_TARGET_DIR=${_CARGO_DIR}/miri ${_MIRI_COLOR} \
+	    ${CARGO} miri test ${_CARGO_COLOR} ${_TEST_COLOR}
 	${_Q}cd ${.CURDIR} && CARGO_TARGET_DIR=${_CARGO_DIR}/loom \
-	    RUSTFLAGS="--cfg loom" ${CARGO} test --release --lib
+	    RUSTFLAGS="--cfg loom" ${CARGO} test --release --lib ${_CARGO_COLOR} \
+	    ${_TEST_COLOR}
