@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // SPDX-FileCopyrightText:  2026 xvanc <xvanc@trpn.cc>
 
-//! Page tables, in the Sv39, Sv48 and Sv57 format (RISC-V Privileged
-//! Architecture, version 1.13, sections 12.4 to 12.6).
-//!
-//! Every level of every mode has the same format: a 4 KiB table of 512
-//! 8-byte entries, each of which is a leaf, mapping a page as large as its
-//! level covers, or a link to the next level's table.
+//! The kernel's address space: its layout, the direct map of physical memory, and the paging
+//! state `_start` sets up. The page-table format and the code that walks and changes tables are
+//! in [`table`].
 
+mod table;
+
+pub use table::{
+    MapError, PTABLE_SHIFT, PTE_PPN_SHIFT, PageSize, PageTable, Pbmt, Pte, TABLE_ENTRIES, Table,
+    TableAlloc,
+};
+
+use core::arch::asm;
 use core::ops::Range;
 use core::ptr;
-
-use bitfield::{bitenum, bitfield};
 
 use crate::{
     arch::riscv::csr::Mode,
@@ -24,19 +27,12 @@ pub const PAGE_SHIFT: u32 = 12;
 pub const PAGE_SIZE: usize = 1 << PAGE_SHIFT;
 pub const PAGE_OFFSET_MASK: usize = PAGE_SIZE - 1;
 
-/// log2 of the number of entries in a table: each level resolves this many
-/// more bits of an address.
-pub const PTABLE_SHIFT: u32 = 9;
-
-/// The size of a leaf in a level-1 table, a megapage.
-pub const PAGE_SIZE_2M: usize = 1 << (PAGE_SHIFT + PTABLE_SHIFT);
-
 /// The kernel image's virtual address: the base of the top 1 GiB, the
 /// range a level-2 table's entries cover. The kernel's level-2 table is
 /// linked in the last entry of the table above it, and that one in the last
 /// entry of the one above, up to the root, so this is the same address in
 /// every mode.
-pub const KERNEL_START: usize = 0usize.wrapping_sub(1 << (PAGE_SHIFT + 2 * PTABLE_SHIFT));
+pub const KERNEL_START: usize = 0usize.wrapping_sub(PageSize::Size1G.bytes());
 
 /// The lowest user address. Page 0 is never mapped, so a null pointer always faults.
 pub const USER_START: VirtAddr = VirtAddr::new(PAGE_SIZE);
@@ -44,13 +40,11 @@ pub const USER_START: VirtAddr = VirtAddr::new(PAGE_SIZE);
 /// The start of the kernel map ([`kmap_range`]) under Sv48 and Sv57: the base of the last
 /// 512 GiB, which one level-3 table covers. Its last entry is the image's level-2 table, and the
 /// kernel map is the other 511 GiB.
-pub const KMAP_START: VirtAddr =
-    VirtAddr::new(0usize.wrapping_sub(1 << (PAGE_SHIFT + 3 * PTABLE_SHIFT)));
+pub const KMAP_START: VirtAddr = VirtAddr::new(0usize.wrapping_sub(PageSize::Size512G.bytes()));
 /// As [`KMAP_START`], under Sv39: root entries 447 to 510 (64 GiB), between the direct map and the
 /// image. Under Sv39 the root is the level-3 table, so these are root entries.
-pub const KMAP_START_SV39: VirtAddr = VirtAddr::new(
-    KERNEL_START - (DMAP_END_ENTRY - DMAP_END_ENTRY_SV39) * (1 << (PAGE_SHIFT + 2 * PTABLE_SHIFT)),
-);
+pub const KMAP_START_SV39: VirtAddr =
+    VirtAddr::new(KERNEL_START - (DMAP_END_ENTRY - DMAP_END_ENTRY_SV39) * PageSize::Size1G.bytes());
 /// The end of the kernel map in every mode: the image follows it.
 pub const KMAP_END: VirtAddr = VirtAddr::new(KERNEL_START);
 
@@ -68,63 +62,6 @@ pub(super) const DMAP_FIRST_ENTRY: usize = 256;
 pub(super) const DMAP_END_ENTRY: usize = 511;
 /// As [`DMAP_END_ENTRY`], under Sv39.
 pub(super) const DMAP_END_ENTRY_SV39: usize = 447;
-
-bitfield! {
-    /// A page table entry.
-    ///
-    /// An entry is a leaf if any of `R`, `W` or `X` is set, and a link to
-    /// the next level's table otherwise. In a link, `A`, `D` and `U` are
-    /// reserved and must be clear.
-    pub struct Pte: u64 {
-        /// The entry is valid; the other bits mean nothing unless it is.
-        V: 0,
-        /// The page is readable.
-        R: 1,
-        /// The page is writable. A writable page must also be readable.
-        W: 2,
-        /// The page is executable.
-        X: 3,
-        /// U-mode may access the page, and S-mode only with `sstatus.SUM`.
-        U: 4,
-        /// The mapping is in every address space, so `sfence.vma` with an
-        /// ASID doesn't flush it. In a link, it applies to every mapping
-        /// below.
-        G: 5,
-        /// The page has been accessed. Hardware may set it, or fault so
-        /// that software does; the kernel sets it up front.
-        A: 6,
-        /// The page has been written. As for `A`.
-        D: 7,
-        /// Reserved for software.
-        rsw: 8..10,
-        /// The physical page number of the page, or of the next table. A
-        /// leaf above level 0 must be aligned to its size: the low bits
-        /// that its level covers are zero.
-        ppn: 10..54,
-        /// The page's memory type, overriding the physical memory
-        /// attributes (Svpbmt).
-        pbmt: 61..63 as Option<Pbmt>,
-        /// The entry is part of a naturally aligned power-of-two range of
-        /// entries (Svnapot).
-        N: 63,
-    }
-}
-
-/// Where `ppn` starts in a [`Pte`]. A physical address shifted right by
-/// `PAGE_SHIFT - PTE_PPN_SHIFT` is in place for it, once masked.
-pub const PTE_PPN_SHIFT: u32 = Pte::ppn_mask().bits().trailing_zeros();
-
-bitenum! {
-    /// A page's memory type, in a [`Pte`]'s `pbmt` (Svpbmt).
-    pub enum Pbmt: u8 {
-        /// The physical memory attributes of the address: no override.
-        Pma = 0,
-        /// Non-cacheable, idempotent, weakly ordered main memory.
-        Nc = 1,
-        /// Non-cacheable, non-idempotent, strongly ordered I/O.
-        Io = 2,
-    }
-}
 
 /// The kernel's address space, as `_start` set it up. `_start` fills it in
 /// before paging, through its physical address.
@@ -224,6 +161,14 @@ pub fn kmap_range() -> Range<VirtAddr> {
     start..KMAP_END
 }
 
+/// Flushes this hart's TLB entries for `va`, in every address space, after its mapping in a
+/// tree this hart uses changed. Other harts aren't told.
+pub fn flush_local(va: VirtAddr) {
+    // SAFETY: `sfence.vma` only drops cached translations and orders page-table accesses; the
+    // next access walks the tables again.
+    unsafe { asm!("sfence.vma {}, zero", in(reg) va.as_usize(), options(nostack)) };
+}
+
 /// The end of the physical memory the direct map covers: every address below it has a pointer,
 /// from [`phys_to_ptr`].
 pub fn dmap_end() -> PhysAddr {
@@ -265,5 +210,5 @@ pub fn kernel_image() -> Range<PhysAddr> {
     }
     let size = (&raw const __image_end).addr() - (&raw const __image_start).addr();
     let start = info().kern_paddr;
-    start..(start + size).align_up(PAGE_SIZE_2M)
+    start..(start + size).align_up(PageSize::Size2M.bytes())
 }

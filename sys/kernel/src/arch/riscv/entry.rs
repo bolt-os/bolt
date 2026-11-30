@@ -56,7 +56,7 @@ use elf::{DynTag, Rela, RelocKind};
 use super::csr::{Mode, Satp, Sstatus};
 use super::mmu::{
     self, DMAP_END_ENTRY, DMAP_END_ENTRY_SV39, DMAP_FIRST_ENTRY, KERNEL_START, MMU_INFO, MmuInfo,
-    PAGE_SHIFT, PAGE_SIZE_2M, PTE_PPN_SHIFT, Pte,
+    PAGE_SHIFT, PTE_PPN_SHIFT, PageSize, Pte,
 };
 use super::sbi;
 use crate::arch::riscv::mmu::PAGE_SIZE;
@@ -443,7 +443,7 @@ unsafe extern "C" fn _start() -> ! {
         pte_link_flags = const Pte::V.union(Pte::G).bits(),
         page_shift = const PAGE_SHIFT,
         pte_ppn_shift = const PTE_PPN_SHIFT,
-        page_size_2m = const PAGE_SIZE_2M,
+        page_size_2m = const PageSize::Size2M.bytes(),
         kernel_start = const KERNEL_START,
         satp_mode_shift = const Satp::MODE_SHIFT,
         satp_mode_sv39 = const Mode::Sv39.bits(),
