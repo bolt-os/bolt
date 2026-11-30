@@ -18,7 +18,7 @@ pub use prop::Prop;
 
 use core::mem::size_of;
 use libsa::endian::{u32_be, u64_be};
-use parser::{Parser, FDT_BEGIN_NODE};
+use parser::{FDT_BEGIN_NODE, Parser};
 
 pub type Result<T, E = Error> = core::result::Result<T, E>;
 

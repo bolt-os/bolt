@@ -4,9 +4,9 @@
  */
 
 use crate::{
+    Cell, Error, Fdt, Prop, Result,
     parser::{Parse, Parser, PropParser},
     prop::Reg,
-    Cell, Error, Fdt, Prop, Result,
 };
 use core::fmt;
 

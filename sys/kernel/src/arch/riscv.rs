@@ -4,12 +4,12 @@
 //! 64-bit RISC-V, started in S-mode by SBI firmware.
 
 mod cpu;
-mod entry;
-mod sbi;
 mod csr;
-mod mmu;
-mod trap;
+mod entry;
 pub mod ipl;
+mod mmu;
+mod sbi;
+mod trap;
 
 pub use cpu::{CpuData, current_cpu, current_ipl, set_current_ipl};
 pub use sbi::{console_write, shutdown};

@@ -87,11 +87,7 @@ impl !Send for IplGuard {}
 
 impl Drop for IplGuard {
     fn drop(&mut self) {
-        debug_assert_eq!(
-            current(),
-            self.raised_to,
-            "IPL guards dropped out of order"
-        );
+        debug_assert_eq!(current(), self.raised_to, "IPL guards dropped out of order");
         // SAFETY: This restores the level the guard raised from. Guards drop
         // in reverse order (checked above), so no guard still alive relies on
         // the level being higher.

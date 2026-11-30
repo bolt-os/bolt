@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // SPDX-FileCopyrightText:  2022-2026 xvanc <xvanc@trpn.cc>
 
-use crate::{assert_struct_size, Elf};
+use crate::{Elf, assert_struct_size};
 use core::fmt;
 
 pub struct Segment<'a, 'elf> {

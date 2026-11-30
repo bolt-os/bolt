@@ -5,12 +5,12 @@
 
 pub mod console;
 pub mod cpu;
-mod panic;
-pub mod thread;
 pub mod ipl;
 #[cfg(ktest)]
 pub mod ktest;
+mod panic;
 pub mod sync;
+pub mod thread;
 
 use crate::arch::{self, Shutdown};
 use console::println;

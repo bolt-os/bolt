@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
-use crate::{node::NodeOrProp, Cell, Error, Fdt, Node, Prop, Result};
+use crate::{Cell, Error, Fdt, Node, Prop, Result, node::NodeOrProp};
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 use core::{
