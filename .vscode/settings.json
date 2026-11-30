@@ -5,10 +5,14 @@
 	"rust-analyzer.server.path": "${workspaceFolder}/share/editor/rust-analyzer.sh",
 	// The check on save is a build, in its own object tree so it never races
 	// a build run from the terminal. Only crates that rebuild report
-	// diagnostics, so warnings in an unchanged crate don't show.
+	// diagnostics, so warnings in an unchanged crate don't show. -k keeps
+	// building what doesn't depend on a crate that failed, so one crate's
+	// errors don't hide the others'. sys is built from its own directory,
+	// so lib failing doesn't stop it: the kernel is then checked against
+	// the last lib crates that built.
 	"rust-analyzer.check.overrideCommand": [
 		"sh", "-c",
-		"exec ./make.py -j4 OBJROOT=\"$PWD/build/check\" RUST_ERROR_FORMAT=json 2>&1"
+		"o=\"$PWD/build/check\"; ./make.py -k -j4 OBJROOT=\"$o\" RUST_ERROR_FORMAT=json all-lib 2>&1; cd sys && exec ../make.py -k -j4 OBJROOT=\"$o\" RUST_ERROR_FORMAT=json 2>&1"
 	],
 	"rust-analyzer.check.invocationStrategy": "once"
 }

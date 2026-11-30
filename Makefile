@@ -11,7 +11,8 @@
 
 .include <bolt.env.mk>
 
-SUBDIR=	lib .WAIT sys
+SUBDIR=	lib sys
+SUBDIR_DEPEND_sys= lib
 
 #
 # Each crate writes its own entry (`rust-crates`, in bolt.rust.mk), then rust-project.py

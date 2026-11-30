@@ -3,6 +3,13 @@
 
 .include <bolt.env.mk>
 
-SUBDIR=	sysroot .WAIT bitfield bytemuck elf sync .WAIT endian
+SUBDIR=	sysroot bitfield bytemuck elf endian sync
+
+# A crate depends on the sysroot, and on the crates in its CRATE_DEPS.
+SUBDIR_DEPEND_bitfield=	sysroot
+SUBDIR_DEPEND_bytemuck=	sysroot
+SUBDIR_DEPEND_elf=		sysroot
+SUBDIR_DEPEND_endian=	bytemuck
+SUBDIR_DEPEND_sync=		sysroot
 
 .include <bolt.subdir.mk>

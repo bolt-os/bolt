@@ -3,10 +3,19 @@
 #
 # bolt.subdir.mk - recurse into subdirectories.
 #
-#	SUBDIR		subdirectories, built in parallel under -j. Insert .WAIT
-#			where later directories depend on earlier ones:
+#	SUBDIR		subdirectories, built in parallel under -j
 #
-#				SUBDIR= lib .WAIT bin sbin
+#	SUBDIR_DEPEND_<dir>
+#			the other subdirectories <dir> depends on, which are
+#			built before it:
+#
+#				SUBDIR= sysroot bytemuck endian
+#				SUBDIR_DEPEND_bytemuck= sysroot
+#				SUBDIR_DEPEND_endian= bytemuck
+#
+#			Under -k, a directory that fails stops only those that
+#			depend on it. A .WAIT in SUBDIR still works, but stops
+#			everything after it.
 #
 #	SUBDIR_TARGETS	targets passed down (default: all install clean cleandir rust-crates)
 #
@@ -27,6 +36,14 @@ _SUBDIR_PREFIX=
 _SUBDIR_PREFIX=	${RELDIR}/
 .endif
 
+.for _d in ${SUBDIR:N.WAIT}
+.for _p in ${SUBDIR_DEPEND_${_d}}
+.if empty(SUBDIR:M${_p})
+.error SUBDIR_DEPEND_${_d}: ${_p} isn't in SUBDIR
+.endif
+.endfor
+.endfor
+
 .for _t in ${SUBDIR_TARGETS}
 _SUBDIR.${_t}=
 .for _d in ${SUBDIR}
@@ -35,7 +52,7 @@ _SUBDIR.${_t}+=	.WAIT
 .else
 _SUBDIR.${_t}+=	${_t}-${_d}
 
-${_t}-${_d}:	.PHONY .MAKE
+${_t}-${_d}:	.PHONY .MAKE ${SUBDIR_DEPEND_${_d}:@_p@${_t}-${_p}@}
 	@echo "===> ${_SUBDIR_PREFIX}${_d} (${_t})"
 	${_Q}cd ${SRCDIR}/${_d} && ${MAKE} ${_t}
 .endif
