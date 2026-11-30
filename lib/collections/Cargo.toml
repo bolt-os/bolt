@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText:  2026 xvanc <xvanc@trpn.cc>
+#
+# For building outside the bolt tree, from the mirror, and for the crate's host
+# tests (`make test`). The tree builds the crate with its Makefile and ignores
+# this file.
+
+[package]
+name = "bolt-collections"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+description = "Fallible collections, for code that can't allocate or can't panic"
+repository = "https://github.com/bolt-os/bolt"
+readme = "README.md"
+# Used from the mirror as a git dependency; not on crates.io yet.
+publish = false
+
+[lib]
+name = "collections"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
