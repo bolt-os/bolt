@@ -19,7 +19,11 @@ csr! {
 macro_rules! codes {
     ($ty:ident { $($(#[$m:meta])* $name:ident = $code:literal, $text:literal;)* }) => {
         impl $ty {
-            $($(#[$m])* pub const $name: Self = Self($code);)*
+            $(
+                $(#[$m])*
+                #[allow(dead_code)]
+                pub const $name: Self = Self($code);
+            )*
 
             /// The code's name, if it's one this kernel knows.
             pub const fn name(self) -> Option<&'static str> {
