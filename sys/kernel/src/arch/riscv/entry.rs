@@ -33,7 +33,10 @@
 //! covers physical memory from 0 in the root table's largest pages, from the
 //! bottom of the upper half: entries 256 to 446 of the root under Sv39
 //! (191 GiB), and 256 to 510 under Sv48 and Sv57. Entry 511 is always the
-//! kernel's.
+//! kernel's. Below the image is the kernel map, the kernel's managed virtual
+//! address space, which `_start` leaves empty: root entries 447 to 510 under
+//! Sv39, and the 511 GiB below the image under Sv48 and Sv57 (see
+//! [`mmu::kmap_range`]).
 //!
 //! # Registers
 //!

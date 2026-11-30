@@ -57,4 +57,12 @@ impl Mode {
         assert!(self.levels() > 0, "Bare maps no pages");
         PAGE_SHIFT + PTABLE_SHIFT * (self.levels() - 1)
     }
+
+    /// The number of bits in a virtual address: 39, 48 or 57. The bits above
+    /// them copy the top one, so the lower half is user space and the upper
+    /// half the kernel's.
+    pub const fn virt_addr_bits(self) -> u32 {
+        assert!(self.levels() > 0, "Bare translates nothing");
+        PAGE_SHIFT + PTABLE_SHIFT * self.levels()
+    }
 }

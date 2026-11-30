@@ -38,6 +38,29 @@ pub const PAGE_SIZE_2M: usize = 1 << (PAGE_SHIFT + PTABLE_SHIFT);
 /// every mode.
 pub const KERNEL_START: usize = 0usize.wrapping_sub(1 << (PAGE_SHIFT + 2 * PTABLE_SHIFT));
 
+/// The lowest user address. Page 0 is never mapped, so a null pointer always faults.
+pub const USER_START: VirtAddr = VirtAddr::new(PAGE_SIZE);
+
+/// The start of the kernel map ([`kmap_range`]) under Sv48 and Sv57: the base of the last
+/// 512 GiB, which one level-3 table covers. Its last entry is the image's level-2 table, and the
+/// kernel map is the other 511 GiB.
+pub const KMAP_START: VirtAddr =
+    VirtAddr::new(0usize.wrapping_sub(1 << (PAGE_SHIFT + 3 * PTABLE_SHIFT)));
+/// As [`KMAP_START`], under Sv39: root entries 447 to 510 (64 GiB), between the direct map and the
+/// image. Under Sv39 the root is the level-3 table, so these are root entries.
+pub const KMAP_START_SV39: VirtAddr = VirtAddr::new(
+    KERNEL_START - (DMAP_END_ENTRY - DMAP_END_ENTRY_SV39) * (1 << (PAGE_SHIFT + 2 * PTABLE_SHIFT)),
+);
+/// The end of the kernel map in every mode: the image follows it.
+pub const KMAP_END: VirtAddr = VirtAddr::new(KERNEL_START);
+
+// Under Sv39, the kernel map starts where the direct map ends.
+const _: () = {
+    let sv39_upper_half = 0usize.wrapping_sub(1 << (Mode::Sv39.virt_addr_bits() - 1));
+    let sv39_dmap_size = (DMAP_END_ENTRY_SV39 - DMAP_FIRST_ENTRY) << Mode::Sv39.max_page_shift();
+    assert!(sv39_upper_half + sv39_dmap_size == KMAP_START_SV39.as_usize());
+};
+
 /// The root-table entry the direct map starts at, the bottom of the upper half. It maps physical
 /// memory from 0, a root leaf to an entry.
 pub(super) const DMAP_FIRST_ENTRY: usize = 256;
@@ -153,6 +176,13 @@ pub fn bootstrap() {
     let info = info();
     let dmap = info.dmap_offset.as_usize();
     let image = kernel_image();
+    let user = user_range();
+    let kmap = kmap_range();
+    debug_assert_eq!(
+        dmap,
+        0usize.wrapping_sub(1 << (info.paging_mode.virt_addr_bits() - 1)),
+        "the direct map isn't at the bottom of the upper half"
+    );
     println!(
         "mmu: {:?}, root table at {:#x}",
         info.paging_mode,
@@ -165,10 +195,33 @@ pub fn bootstrap() {
         dmap_end().as_usize()
     );
     println!(
+        "mmu: user {:#x}-{:#x}, kernel map {:#x}-{:#x}",
+        user.start.as_usize(),
+        user.end.as_usize(),
+        kmap.start.as_usize(),
+        kmap.end.as_usize()
+    );
+    println!(
         "mmu: kernel image at {:#x}-{:#x}",
         image.start.as_usize(),
         image.end.as_usize()
     );
+}
+
+/// User space: from [`USER_START`] to the top of the lower half, which depends on the mode.
+pub fn user_range() -> Range<VirtAddr> {
+    USER_START..VirtAddr::new(1 << (info().paging_mode.virt_addr_bits() - 1))
+}
+
+/// The kernel map: the kernel's managed virtual address space, and the only part of the kernel's
+/// half that `vm` sees. Every kernel mapping made after boot goes in it. The image and the direct
+/// map, which `_start` maps, are this module's alone.
+pub fn kmap_range() -> Range<VirtAddr> {
+    let start = match info().paging_mode {
+        Mode::Sv39 => KMAP_START_SV39,
+        _ => KMAP_START,
+    };
+    start..KMAP_END
 }
 
 /// The end of the physical memory the direct map covers: every address below it has a pointer,
