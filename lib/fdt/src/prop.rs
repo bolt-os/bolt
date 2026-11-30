@@ -3,7 +3,6 @@
 
 use crate::{Cell, Error, Node, Parse, PropParser, Result};
 use core::{fmt, mem::size_of, ptr::NonNull};
-use endian::u64_be;
 
 /// Node Property
 #[derive(Clone, Copy)]
@@ -87,10 +86,10 @@ impl<'dtb> Prop<'dtb> {
     }
 
     pub fn u64(self) -> Result<u64> {
-        if self.data.len() == 8 {
-            Ok(bytemuck::try_from_bytes::<u64_be>(self.as_slice())?.get())
-        } else {
-            Err(Error::InvalidPropType)
+        // A property is aligned only to a cell, so the value is read as two.
+        match (self.data.len(), self.as_cell_slice()) {
+            (8, [hi, lo]) => Ok(((hi.get() as u64) << 32) | lo.get() as u64),
+            _ => Err(Error::InvalidPropType),
         }
     }
 
