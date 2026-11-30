@@ -17,7 +17,8 @@
 #			depend on it. A .WAIT in SUBDIR still works, but stops
 #			everything after it.
 #
-#	SUBDIR_TARGETS	targets passed down (default: all install clean cleandir rust-crates)
+#	SUBDIR_TARGETS	targets passed down (default: all install clean cleandir
+#			rust-crates doc)
 #
 # Each subdirectory also gets an individual target, <target>-<dir>
 # (all-sys, clean-dts), for building one part of the tree.
@@ -28,7 +29,7 @@
 
 .include "bolt.init.mk"
 
-SUBDIR_TARGETS?= all install clean cleandir rust-crates
+SUBDIR_TARGETS?= all install clean cleandir rust-crates doc
 
 .if empty(RELDIR)
 _SUBDIR_PREFIX=

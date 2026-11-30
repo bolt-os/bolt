@@ -10,6 +10,7 @@
 #	RUSTC		rustc of the toolchain pinned in rust-toolchain.toml
 #	CLIPPY_DRIVER	the same toolchain's clippy-driver, a rustc that also
 #			runs clippy's lints (RUST_CLIPPY in bolt.rust.mk)
+#	RUSTDOC		the same toolchain's rustdoc
 #	RUST_HOST	the host's target triple
 #	RUST_LIBRARY	the toolchain's rust-src library directory, which the
 #			sysroots in lib/sysroot are built from
@@ -44,6 +45,7 @@ _RUST_TOOLCHAIN:=	${_BOLT_RUSTINFO:[1]}
 RUST_HOST:=		${_BOLT_RUSTINFO:[2]}
 RUST_LIBRARY=		${_RUST_TOOLCHAIN}/lib/rustlib/src/rust/library
 CLIPPY_DRIVER=		${_RUST_TOOLCHAIN}/bin/clippy-driver
+RUSTDOC=		${_RUST_TOOLCHAIN}/bin/rustdoc
 
 _LLVM_BINDIR=	${_RUST_TOOLCHAIN}/lib/rustlib/${RUST_HOST}/bin
 OBJCOPY=	${_LLVM_BINDIR}/llvm-objcopy

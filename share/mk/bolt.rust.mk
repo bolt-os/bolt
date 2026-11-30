@@ -40,8 +40,13 @@
 #	RUST_CLIPPY_LINTS
 #			lint flags for clippy-driver on top of clippy's defaults
 #			(default: -W clippy::undocumented_unsafe_blocks)
+#	DOC_PRIVATE	yes or no: document private items too (default: yes for
+#			a bin, whose API is its internals, no for an rlib)
 #
 # It sets RUST_OUT to the crate's output, for rules that use it.
+#
+# `doc` documents the crate with rustdoc, into ${DOC_DIR}. The top-level `doc`
+# then writes the search index and index page that join every crate's pages.
 #
 # `rust-crates` writes the crate's entry for rust-project.json, which the
 # top-level `rust-project` target puts together for rust-analyzer.
@@ -91,6 +96,14 @@ RUST_CLIPPY?=	no
 .error RUST_CLIPPY must be yes or no, not "${RUST_CLIPPY}"
 .endif
 RUST_CLIPPY_LINTS?= -W clippy::undocumented_unsafe_blocks
+.if ${CRATE_TYPE} == "bin"
+DOC_PRIVATE?=	yes
+.else
+DOC_PRIVATE?=	no
+.endif
+.if ${DOC_PRIVATE} != "yes" && ${DOC_PRIVATE} != "no"
+.error DOC_PRIVATE must be yes or no, not "${DOC_PRIVATE}"
+.endif
 
 #
 # The target: its name, flags and where its crates go.
@@ -264,6 +277,63 @@ CLEANFILES+=	${_RUST_OUT} ${_RUST_DEPFILE} ${_RUST_DEPFILE}.tmp
 CLEANDIRS+=	${_RUST_OUT}.dSYM
 
 .dinclude "${_RUST_DEPFILE}"
+
+#
+# Documentation. Each crate's pages go in ${DOC_DIR}, beside the other crates'
+# for the target, so they link to each other. The files the crates share (the
+# search index, the list of crates, the static files) are written once, by the
+# top-level `doc`, from the metadata each crate leaves in ${DOC_META_DIR}, so
+# crates documented in parallel don't race to write them. The metadata is the
+# target here, and the old pages are removed first, so none stay behind for
+# items that are gone.
+#
+# rustdoc takes the crate's own flags, so it sees the code rustc builds; it
+# ignores the ones only codegen uses. It needs the dependencies' rlibs, so an
+# rlib's `doc` builds the rlib too, for the crates that depend on it. A bin is
+# documented without being built.
+#
+# The sysroot's crates aren't documented here: what uses them links to
+# rust-lang's documentation for the nightly, which may be a little ahead of
+# the pinned one. compiler_builtins has none there, and nothing names it.
+#
+.if defined(SYSROOT_CRATE)
+doc:		.PHONY ${_RUST_OUT}
+.else
+_DOC_OUT=	${DOC_META_DIR}/${CRATE}.json
+_DOC_DEPFILE=	${.OBJDIR}/${CRATE}.doc.d
+_DOC_PAGES=	${DOC_DIR}/${CRATE} ${DOC_DIR}/src/${CRATE}
+
+_DOC_FLAGS=	-Zunstable-options -o ${DOC_DIR} --write-doc-meta-dir ${DOC_META_DIR}
+_DOC_FLAGS+=	--emit=html-non-static-files,dep-info=${_DOC_DEPFILE}
+_DOC_FLAGS+=	--extern-html-root-url core=https://doc.rust-lang.org/nightly/
+_DOC_FLAGS+=	-D rustdoc::broken_intra_doc_links
+.if ${DOC_PRIVATE} == "yes"
+_DOC_FLAGS+=	--document-private-items
+.endif
+
+.if ${CRATE_TYPE} == "rlib"
+doc:		.PHONY ${_RUST_OUT} ${_DOC_OUT}
+.else
+doc:		.PHONY ${_DOC_OUT}
+.endif
+
+${_DOC_OUT}:	${CRATE_ROOT} ${_RUST_PREREQS}
+	${_ECHO} "RUSTDOC ${CRATE}"
+	${_Q}mkdir -p ${DOC_DIR} ${DOC_META_DIR}
+	${_Q}rm -rf ${.TARGET} ${_DOC_PAGES}
+	${_Q}${_RUST_BSENV} RUSTC_BOOTSTRAP=1 ${RUSTDOC} ${_RUST_TARGETFLAGS} \
+	    ${_RUST_SYSROOTFLAGS} --edition ${EDITION} \
+	    --crate-name ${CRATE} --crate-type ${CRATE_TYPE} ${_RUST_CODEGEN} \
+	    ${_RUST_FEATUREFLAGS} ${_RUST_CRATEFLAGS} ${_RUST_BSARGS} \
+	    ${RUSTFLAGS} ${_DOC_FLAGS} ${_RUST_DIAGFLAGS} ${CRATE_ROOT:tA}
+	${_Q}${SED} -e 's|^${_DOC_DEPFILE}:|${.TARGET}:|' ${_DOC_DEPFILE} > ${_DOC_DEPFILE}.tmp
+	${_Q}mv ${_DOC_DEPFILE}.tmp ${_DOC_DEPFILE}
+
+CLEANFILES+=	${_DOC_OUT} ${_DOC_DEPFILE} ${_DOC_DEPFILE}.tmp
+CLEANDIRS+=	${_DOC_PAGES}
+
+.dinclude "${_DOC_DEPFILE}"
+.endif
 
 #
 # The crate's entry for rust-project.json, in the form share/mk/rust-project.py

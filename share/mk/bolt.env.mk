@@ -23,6 +23,10 @@
 #	RUST_PROJECT_DIR
 #			where `rust-crates` puts each crate's entry for
 #			rust-project.json (see the top-level Makefile)
+#	DOC_DIR		where `doc` puts the crates' HTML documentation, one tree
+#			for each TARGET_ARCH (see bolt.rust.mk)
+#	DOC_META_DIR	where `doc` puts each crate's metadata, from which the
+#			top-level `doc` writes the files the crates share
 #
 # Paths are canonicalized with `:tA`: a tree reached through a symlink builds
 # into the same object directories, with the same commands, as the real path.
@@ -41,5 +45,7 @@ TARGET_CPUARCH=	${TARGET_ARCH:C/_?(32|64|128)$//}
 
 OBJROOT?=	${SRCTOP}/build
 RUST_PROJECT_DIR= ${OBJROOT}/rust-project
+DOC_DIR=	${OBJROOT}/${TARGET_ARCH}/doc
+DOC_META_DIR=	${OBJROOT}/${TARGET_ARCH}/doc-meta
 
 .endif # !_BOLT_ENV_MK_

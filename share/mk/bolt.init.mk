@@ -96,7 +96,9 @@ _ECHO=		@echo
 
 .MAIN:		all
 all:		.PHONY
-# Directories without a crate have no entry for rust-project.json.
+# Directories without a crate have no entry for rust-project.json, and no
+# documentation.
 rust-crates:	.PHONY
+doc:		.PHONY
 
 .endif # !_BOLT_INIT_MK_
