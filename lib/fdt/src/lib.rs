@@ -31,6 +31,9 @@ pub enum Error {
     InvalidPropType,
     InvalidUtf8,
     MalformedDtb,
+    /// The blob isn't at an 8-byte boundary, which its memory reservations
+    /// need to be read in place
+    Misaligned,
     NoData,
     /// A requested node or property was not found
     NotFound,
@@ -58,6 +61,7 @@ impl fmt::Display for Error {
             Error::InvalidPropType => f.write_str("property isn't of the type asked for"),
             Error::InvalidUtf8 => f.write_str("string isn't valid UTF-8"),
             Error::MalformedDtb => f.write_str("malformed device tree"),
+            Error::Misaligned => f.write_str("device tree isn't 8-byte aligned"),
             Error::NoData => f.write_str("no data left"),
             Error::NotFound => f.write_str("node or property not found"),
             Error::UnexpectedEndOfStream => f.write_str("unexpected end of the structure block"),
@@ -113,6 +117,17 @@ impl FdtHeader {
 
 pub type Cell = u32_be;
 
+/// Checks that a blob starts at an 8-byte boundary. The spec aligns the
+/// memory reservation block to 8 bytes within the blob, for its 64-bit
+/// fields, so the blob must be aligned for them to be read in place.
+fn check_alignment(dtb: *const u8) -> Result<()> {
+    if dtb.addr().is_multiple_of(8) {
+        Ok(())
+    } else {
+        Err(Error::Misaligned)
+    }
+}
+
 /// The `size` bytes at `offset` in the blob, as the header places a block.
 fn block(dtb: &[u8], offset: u32_be, size: usize) -> Result<&[u8]> {
     dtb.get(offset.get() as usize..)
@@ -139,6 +154,8 @@ impl<'dtb> Fdt<'dtb> {
     ///
     /// # Errors
     ///
+    /// - [`Error::Misaligned`]: `dtb` isn't at an 8-byte boundary, where
+    ///   firmware must place it.
     /// - [`Error::InvalidSlice`]: `dtb` is shorter than the header, or isn't
     ///   the size the header gives.
     /// - [`Error::InvalidHeader`]: it isn't a device tree.
@@ -148,8 +165,10 @@ impl<'dtb> Fdt<'dtb> {
     /// - [`Error::UnexpectedEndOfStream`]: the structure block stops short.
     /// - [`Error::InvalidUtf8`]: the strings block, or a node's name, isn't
     ///   UTF-8.
-    /// - [`Error::InvalidData`]: the blob isn't aligned for its structures.
+    /// - [`Error::InvalidData`]: the header puts a block at an offset that
+    ///   isn't aligned for its contents.
     pub fn new(dtb: &'dtb [u8]) -> Result<Fdt<'dtb>, Error> {
+        check_alignment(dtb.as_ptr())?;
         let header = FdtHeader::new(dtb)?;
         if header.total_size.get() as usize != dtb.len() {
             return Err(Error::InvalidSlice);
@@ -161,13 +180,14 @@ impl<'dtb> Fdt<'dtb> {
     ///
     /// # Safety
     ///
-    /// The pointer must point to a valid device tree blob. Specifically, it must be at least
-    /// 8-byte aligned and valid for reads up to the number of bytes specified in the header.
+    /// The pointer must point to a device tree blob, readable for the size its
+    /// header gives, for `'dtb`.
     ///
     /// # Errors
     ///
     /// This function errors for the same reasons as [`Fdt::new()`].
     pub unsafe fn from_ptr(ptr: *const u8) -> Result<Fdt<'dtb>, Error> {
+        check_alignment(ptr)?;
         // SAFETY: The caller's obligation: the blob is readable, which
         // includes its header.
         let header_bytes = unsafe { core::slice::from_raw_parts(ptr, size_of::<FdtHeader>()) };
@@ -471,5 +491,23 @@ mod tests {
         assert_eq!(blob.get(len), 4);
         blob.set(len, 0x1000);
         assert_eq!(parse(&blob), Err(Error::UnexpectedEndOfStream));
+    }
+
+    /// The same blob, 4 bytes past an 8-byte boundary.
+    #[test]
+    fn rejects_misaligned_blob() {
+        let blob = virt();
+        let len = blob.bytes().len();
+        let mut words = std::vec![0u64; len.div_ceil(8) + 1];
+        let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut words);
+        bytes[4..4 + len].copy_from_slice(blob.bytes());
+
+        assert_eq!(
+            Fdt::new(&bytes[4..4 + len]).map(|_| ()),
+            Err(Error::Misaligned)
+        );
+        // SAFETY: The pointer is to a whole blob, readable for its size.
+        let from_ptr = unsafe { Fdt::from_ptr(bytes[4..].as_ptr()) };
+        assert_eq!(from_ptr.map(|_| ()), Err(Error::Misaligned));
     }
 }
