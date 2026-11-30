@@ -10,6 +10,11 @@
 
 use bitfield::{bitenum, bitfield};
 
+use crate::{
+    arch::riscv::csr::Mode,
+    vm::{PhysAddr, VirtAddr},
+};
+
 /// log2 of the size of a base page.
 pub const PAGE_SHIFT: u32 = 12;
 pub const PAGE_SIZE: usize = 1 << PAGE_SHIFT;
@@ -83,4 +88,45 @@ bitenum! {
         /// Non-cacheable, non-idempotent, strongly ordered I/O.
         Io = 2,
     }
+}
+
+/// The kernel's address space, as `_start` set it up. `_start` fills it in
+/// before paging, through its physical address.
+pub(super) struct MmuInfo {
+    /// The physical address the image was loaded at.
+    pub(super) kern_paddr: PhysAddr,
+    /// What turns a physical address in the image into its virtual address:
+    /// `KERNEL_START - kern_paddr`, added to it.
+    pub(super) kern_vmoffset: usize,
+    /// The direct map's base: physical address `p` is at `dmap_offset + p`.
+    pub(super) dmap_offset: VirtAddr,
+    /// The root page table's physical address.
+    pub(super) root_ptable: PhysAddr,
+    /// The paging mode in use. Its initial value is a cap: `_start` uses the
+    /// largest mode the hart supports, but none larger than this.
+    pub(super) paging_mode: Mode,
+    /// The size of a leaf in the root table, which is the direct map's page
+    /// size: 1 GiB under Sv39, 512 GiB under Sv48, 256 TiB under Sv57.
+    pub(super) max_page_size: usize,
+}
+
+/// The kernel's address space. It's in `.data`, not `.bss`, for the initial
+/// `paging_mode`, which `_start` reads as the cap on the mode.
+///
+/// Only `_start` writes it, before `_vmstart`; everything else reads it
+/// through [`info`].
+pub(super) static mut MMU_INFO: MmuInfo = MmuInfo {
+    kern_paddr: PhysAddr::new(0),
+    kern_vmoffset: 0,
+    dmap_offset: VirtAddr::new(0),
+    root_ptable: PhysAddr::new(0),
+    paging_mode: Mode::Sv48,
+    max_page_size: 0,
+};
+
+/// The kernel's address space, as `_start` set it up.
+pub(super) fn info() -> &'static MmuInfo {
+    // SAFETY: `_start` is done writing `MMU_INFO` before any Rust code that
+    // could call this runs, and nothing writes it again.
+    unsafe { &*(&raw const MMU_INFO) }
 }

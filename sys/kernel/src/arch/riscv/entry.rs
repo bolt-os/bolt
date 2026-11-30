@@ -10,9 +10,10 @@
 //!
 //! `_start`, in order:
 //!
-//! 1. clears `.bss` and records what it knows in [`BOOTINFO`];
+//! 1. clears `.bss` and records what it knows in [`BOOTINFO`] and
+//!    [`MMU_INFO`];
 //! 2. finds the largest paging mode the hart supports, up to the cap in
-//!    `BOOTINFO.paging_mode`, with [`check_paging_mode`];
+//!    `MMU_INFO.paging_mode`, with [`check_paging_mode`];
 //! 3. builds the boot page tables: the kernel image, and the direct map of
 //!    physical memory;
 //! 4. turns paging on, with `stvec` pointing at `_vmstart`'s higher-half
@@ -36,9 +37,9 @@
 //!
 //! # Registers
 //!
-//! Across the blocks of `_start`, `s10` holds `BOOTINFO`'s physical address;
-//! the other registers are scratch. `s10` is good only until `_vmstart`,
-//! after which physical addresses aren't mapped.
+//! Across the blocks of `_start`, `s10` holds `BOOTINFO`'s physical address
+//! and `s11` `MMU_INFO`'s; the other registers are scratch. Both are good
+//! only until `_vmstart`, after which physical addresses aren't mapped.
 //!
 //! `gp` and `tp` are 0 until `_vmstart`, which points them at the boot CPU's
 //! [`Cpu`] and the first thread, [`CPU0`] and [`THREAD0`], for the rest of
@@ -50,51 +51,34 @@ use core::mem::offset_of;
 use elf::{DynTag, Rela, RelocKind};
 
 use super::csr::{Mode, Satp, Sstatus};
-use super::mmu::{KERNEL_START, PAGE_SHIFT, PAGE_SIZE_2M, PTE_PPN_SHIFT, Pte};
+use super::mmu::{KERNEL_START, MMU_INFO, MmuInfo, PAGE_SHIFT, PAGE_SIZE_2M, PTE_PPN_SHIFT, Pte};
 use super::sbi;
 use crate::arch::riscv::mmu::PAGE_SIZE;
 use crate::kern::console::println;
 use crate::kern::cpu::{self, CPU0, Cpu};
 use crate::kern::thread::THREAD0;
 
-/// What `_start` found out and set up, for the kernel to take over from.
-/// `_start` fills it in before paging, through its physical address, and
-/// [`startup`] reads it through its virtual one.
+/// What `_start` was handed by the firmware, for the kernel to take over
+/// from. `_start` fills it in before paging, through its physical address, and
+/// [`startup`] reads it through its virtual one. What it set up for paging is
+/// in [`MMU_INFO`].
 #[repr(C)]
 struct BootInfo {
     /// The hart `_start` ran on.
     hartid: usize,
     /// The device tree's physical address, from the firmware.
     dtb_paddr: usize,
-    /// The physical address the image was loaded at.
-    kern_paddr: usize,
-    /// What turns a physical address in the image into its virtual address:
-    /// `KERNEL_START - kern_paddr`, added to it.
-    kern_vmoffset: usize,
-    /// The direct map's base: physical address `p` is at `dmap_offset + p`.
-    dmap_offset: usize,
-    /// The root page table's physical address.
-    root_ptable: usize,
-    /// The paging mode in use. Its initial value is a cap: `_start` uses the
-    /// largest mode the hart supports, but none larger than this.
-    paging_mode: Mode,
-    /// The size of a leaf in the root table, which is the direct map's page
-    /// size: 1 GiB under Sv39, 512 GiB under Sv48, 256 TiB under Sv57.
-    max_page_size: usize,
 }
 
-/// The boot information. It's in `.data`, not `.bss`, for the initial
-/// `paging_mode`, which `_start` reads as the cap on the mode.
+/// The boot information. It's in `.bss`, so it's written only after `_start`
+/// clears that.
 static mut BOOTINFO: BootInfo = BootInfo {
     hartid: 0,
     dtb_paddr: 0,
-    kern_paddr: 0,
-    kern_vmoffset: 0,
-    dmap_offset: 0,
-    paging_mode: Mode::Sv48,
-    root_ptable: 0,
-    max_page_size: 0,
 };
+
+// `_start` reads and writes `MmuInfo::paging_mode` a byte at a time.
+const _: () = assert!(size_of::<Mode>() == 1);
 
 /// Why `_start` gave up: the code in `a0` when it spins at `.Lfail`, where a
 /// debugger or QEMU's monitor (`info registers`) can read it. Each failure has
@@ -197,21 +181,22 @@ unsafe extern "C" fn _start() -> ! {
             bltu        t0, t1, 1b
         "#,
         // Store the boot info. From here until `_vmstart`, `s10` holds
-        // `BOOTINFO`'s physical address.
+        // `BOOTINFO`'s physical address and `s11` `MMU_INFO`'s.
         r#"
             lla         s10, {bootinfo}
+            lla         s11, {mmu_info}
 
             sd          a0, {bootinfo_hartid}(s10)
             sd          a1, {bootinfo_dtb_paddr}(s10)
             lla         t1, __image_start
-            sd          t1, {bootinfo_kern_paddr}(s10)
+            sd          t1, {mmu_kern_paddr}(s11)
             li          t2, {kernel_start}
             sub         t1, t2, t1
-            sd          t1, {bootinfo_kern_vmoffset}(s10)
+            sd          t1, {mmu_kern_vmoffset}(s11)
         "#,
         // Determine the maximum paging mode supported by the CPU.
         // We try each paging mode, from Sv57 to Sv39, until one is successful.
-        // `BOOTINFO.paging_mode` can impose a maximum paging mode.
+        // `MMU_INFO.paging_mode` can impose a maximum paging mode.
         // This must come before the page tables are built: the probe borrows
         // an entry of `boot_ptable_l1`, and the others must still be empty.
         r#"
@@ -229,28 +214,28 @@ unsafe extern "C" fn _start() -> ! {
             ckpgmode    {satp_mode_sv39}, {page_shift_sv39}
             li          a0, {err_no_paging_mode}
             j           .Lfail
-        1:  lbu         t0, {bootinfo_paging_mode}(s10)
+        1:  lbu         t0, {mmu_paging_mode}(s11)
             bgtu        s0, t0, 2f
-            sb          s0, {bootinfo_paging_mode}(s10)
+            sb          s0, {mmu_paging_mode}(s11)
         2:
         "#,
         // Calculate the offset of the direct map, now that we know the paging mode:
         // the bottom of the upper half, ~0 << (38 + (paging_mode - Sv39) * 9).
         r#"
-            lbu         t0, {bootinfo_paging_mode}(s10)
+            lbu         t0, {mmu_paging_mode}(s11)
             addi        t0, t0, -{satp_mode_sv39}
             li          t1, 9
             mul         t1, t0, t1
             addi        t1, t1, 38
             li          t2, ~0
             sll         t2, t2, t1
-            sd          t2, {bootinfo_dmap_offset}(s10)
+            sd          t2, {mmu_dmap_offset}(s11)
         "#,
         // Same for the root page table, l3 + (paging_mode - Sv39) * 4096, and the
         // size of its leaves, 1 << (12 + 9 * (paging_mode - Sv39 + 2)), which is
         // the direct map's page size.
         r#"
-            lbu         t0, {bootinfo_paging_mode}(s10)
+            lbu         t0, {mmu_paging_mode}(s11)
             addi        t0, t0, -{satp_mode_sv39}
             li          t1, {page_shift}
             addi        t2, t0, 2
@@ -259,11 +244,11 @@ unsafe extern "C" fn _start() -> ! {
             add         t1, t1, t2
             li          t4, 1
             sll         t4, t4, t1
-            sd          t4, {bootinfo_max_page_size}(s10)
+            sd          t4, {mmu_max_page_size}(s11)
             lla         t5, boot_ptable_l3
             slli        t1, t0, {page_shift}
             add         t5, t5, t1
-            sd          t5, {bootinfo_root_ptable}(s10)
+            sd          t5, {mmu_root_ptable}(s11)
         "#,
         // Regardless of the chosen paging mode, the kernel page table is linked
         // in entry 511 of its parent, which is linked in entry 511 of its parent,
@@ -302,16 +287,16 @@ unsafe extern "C" fn _start() -> ! {
         // pages, in entries 256 to 446 of the root under Sv39 and 256 to 510
         // otherwise. Entry 511 is the kernel's.
         r#"
-            ld          t6, {bootinfo_root_ptable}(s10)
+            ld          t6, {mmu_root_ptable}(s11)
             li          t1, 8 * 256
             add         t0, t6, t1
             li          t1, 8 * 511
-            lbu         t2, {bootinfo_paging_mode}(s10)
+            lbu         t2, {mmu_paging_mode}(s11)
             addi        t2, t2, -{satp_mode_sv39}
             bgtz        t2, 1f
             li          t1, 8 * 447
         1:  add         t1, t6, t1
-            ld          t2, {bootinfo_max_page_size}(s10)
+            ld          t2, {mmu_max_page_size}(s11)
             li          t3, 0
             li          t4, {pte_dmap_flags}
         2:  srli        t5, t3, {page_shift} - {pte_ppn_shift}
@@ -328,13 +313,13 @@ unsafe extern "C" fn _start() -> ! {
         // the probe's translation, which used the same ASID.
         r#"
             lla         t0, _vmstart
-            ld          t1, {bootinfo_kern_vmoffset}(s10)
+            ld          t1, {mmu_kern_vmoffset}(s11)
             add         t0, t1, t0
             csrw        stvec, t0
 
-            ld          t0, {bootinfo_root_ptable}(s10)
+            ld          t0, {mmu_root_ptable}(s11)
             srli        t0, t0, {page_shift}
-            lbu         t1, {bootinfo_paging_mode}(s10)
+            lbu         t1, {mmu_paging_mode}(s11)
             slli        t1, t1, {satp_mode_shift}
             or          t0, t0, t1
             sfence.vma  zero, zero
@@ -397,12 +382,13 @@ unsafe extern "C" fn _start() -> ! {
         bootinfo = sym BOOTINFO,
         bootinfo_hartid = const offset_of!(BootInfo, hartid),
         bootinfo_dtb_paddr = const offset_of!(BootInfo, dtb_paddr),
-        bootinfo_kern_paddr = const offset_of!(BootInfo, kern_paddr),
-        bootinfo_kern_vmoffset = const offset_of!(BootInfo, kern_vmoffset),
-        bootinfo_dmap_offset = const offset_of!(BootInfo, dmap_offset),
-        bootinfo_root_ptable = const offset_of!(BootInfo, root_ptable),
-        bootinfo_paging_mode = const offset_of!(BootInfo, paging_mode),
-        bootinfo_max_page_size = const offset_of!(BootInfo, max_page_size),
+        mmu_info = sym MMU_INFO,
+        mmu_kern_paddr = const offset_of!(MmuInfo, kern_paddr),
+        mmu_kern_vmoffset = const offset_of!(MmuInfo, kern_vmoffset),
+        mmu_dmap_offset = const offset_of!(MmuInfo, dmap_offset),
+        mmu_root_ptable = const offset_of!(MmuInfo, root_ptable),
+        mmu_paging_mode = const offset_of!(MmuInfo, paging_mode),
+        mmu_max_page_size = const offset_of!(MmuInfo, max_page_size),
         err_early_trap = const BootError::EarlyTrap as isize,
         err_no_paging_mode = const BootError::NoPagingMode as isize,
         err_satp_no_fault = const BootError::SatpNoFault as isize,
