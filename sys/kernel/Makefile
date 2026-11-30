@@ -3,9 +3,9 @@
 #
 # The kernel.
 #
-#	../../make.py		build bolt (ELF, with debug info) and bolt.bin
+#	../../make.py		build kernel (ELF, with debug info) and kernel.bin
 #				(the flat image firmware loads)
-#	../../make.py run	boot bolt.bin under QEMU
+#	../../make.py run	boot kernel.bin under QEMU
 #	../../make.py test	build a kernel with its tests (--cfg ktest), in
 #				its own object directory, and run them under
 #				QEMU (see src/kern/ktest.rs)
@@ -23,7 +23,6 @@ CONFDIR= ${SYSDIR}/conf/${TARGET_CPUARCH}
 .endif
 .include "${CONFDIR}/arch.mk"
 
-CRATE=		bolt
 CRATE_TYPE=	bin
 CRATE_DEPS=	bitfield elf
 LDSCRIPT=	${CONFDIR}/linker.ld
