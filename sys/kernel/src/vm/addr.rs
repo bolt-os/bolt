@@ -6,6 +6,7 @@
 //! Both are plain integers, without provenance: a virtual address is a place
 //! in an address space, not something to dereference.
 
+use core::fmt;
 use core::ops::{Add, Sub};
 
 use crate::vm::PAGE_OFFSET_MASK;
@@ -60,6 +61,13 @@ macro_rules! addr_wrapper {
                     Some(addr) => Some(Self(addr)),
                     None => None,
                 }
+            }
+        }
+
+        /// The type and the address in hex: `PhysAddr(0x80200000)`.
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, concat!(stringify!($name), "({:#x})"), self.0)
             }
         }
 
