@@ -10,7 +10,8 @@
 #	CRATE_ROOT	root source file (default: src/lib.rs, or src/main.rs for
 #			a bin)
 #	CRATE_DEPS	in-tree rlib crates this one uses, by crate name. Their
-#			directories must be built first (SUBDIR's .WAIT).
+#			directories must be built first (SUBDIR_DEPEND_<dir>, in
+#			bolt.subdir.mk).
 #	EDITION		Rust edition (default: 2024)
 #	RUST_TARGET	what to build for: kernel (default) or host. Other names
 #			come from RUST_TARGET_SPEC.<name> (bolt.toolchain.mk).
@@ -31,6 +32,14 @@
 #			rustc's --error-format, usually given on the command
 #			line: human (default) or json, which rust-analyzer's
 #			check reads (see .vscode/settings.json)
+#	RUST_CLIPPY	yes or no (default): compile with clippy-driver, which
+#			also runs clippy's lints, as cargo clippy does. Not for
+#			the sysroot or vendored code under external/. Changing
+#			it doesn't rebuild what's already built, so give it its
+#			own OBJROOT
+#	RUST_CLIPPY_LINTS
+#			lint flags for clippy-driver on top of clippy's defaults
+#			(default: -W clippy::undocumented_unsafe_blocks)
 #
 # It sets RUST_OUT to the crate's output, for rules that use it.
 #
@@ -77,6 +86,11 @@ RUST_ASSERTIONS?= yes
 .if ${RUST_ASSERTIONS} != "yes" && ${RUST_ASSERTIONS} != "no"
 .error RUST_ASSERTIONS must be yes or no, not "${RUST_ASSERTIONS}"
 .endif
+RUST_CLIPPY?=	no
+.if ${RUST_CLIPPY} != "yes" && ${RUST_CLIPPY} != "no"
+.error RUST_CLIPPY must be yes or no, not "${RUST_CLIPPY}"
+.endif
+RUST_CLIPPY_LINTS?= -W clippy::undocumented_unsafe_blocks
 
 #
 # The target: its name, flags and where its crates go.
@@ -161,6 +175,15 @@ _RUST_FEATUREFLAGS= ${FEATURES:@_f@--cfg 'feature="${_f}"'@}
 # the unstable options above, as Cargo's -Zbuild-std does.
 _RUSTC=		RUSTC_BOOTSTRAP=1 ${RUSTC}
 
+# The compiler for the crate itself: clippy-driver under RUST_CLIPPY, except
+# for code that isn't the tree's own.
+.if ${RUST_CLIPPY} == "yes" && !defined(SYSROOT_CRATE) && \
+    empty(CRATE_ROOT:M${SRCTOP}/external/*)
+_RUSTC_CRATE=	RUSTC_BOOTSTRAP=1 ${CLIPPY_DRIVER} ${RUST_CLIPPY_LINTS}
+.else
+_RUSTC_CRATE=	${_RUSTC}
+.endif
+
 #
 # The cfgs rustc sets for the target and codegen flags, which a build script
 # and rust-analyzer are given.
@@ -227,7 +250,7 @@ ${_RUST_OUT}:	${CRATE_ROOT} ${_RUST_PREREQS}
 	${_ECHO} "RUSTC   ${CRATE}"
 	${_Q}mkdir -p ${.TARGET:H}
 	${_Q}rm -f ${.TARGET}
-	${_Q}${_RUST_BSENV} ${_RUSTC} ${_RUST_TARGETFLAGS} ${_RUST_SYSROOTFLAGS} \
+	${_Q}${_RUST_BSENV} ${_RUSTC_CRATE} ${_RUST_TARGETFLAGS} ${_RUST_SYSROOTFLAGS} \
 	    --edition ${EDITION} \
 	    --crate-name ${CRATE} --crate-type ${CRATE_TYPE} ${_RUST_CODEGEN} \
 	    ${_RUST_REMAP} ${_RUST_FEATUREFLAGS} ${_RUST_CRATEFLAGS} \

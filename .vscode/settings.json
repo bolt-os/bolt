@@ -9,10 +9,10 @@
 	// building what doesn't depend on a crate that failed, so one crate's
 	// errors don't hide the others'. sys is built from its own directory,
 	// so lib failing doesn't stop it: the kernel is then checked against
-	// the last lib crates that built.
+	// the last lib crates that built. RUST_CLIPPY adds clippy's lints.
 	"rust-analyzer.check.overrideCommand": [
 		"sh", "-c",
-		"o=\"$PWD/build/check\"; ./make.py -k -j4 OBJROOT=\"$o\" RUST_ERROR_FORMAT=json all-lib 2>&1; cd sys && exec ../make.py -k -j4 OBJROOT=\"$o\" RUST_ERROR_FORMAT=json 2>&1"
+		"set -- -k -j4 \"OBJROOT=$PWD/build/check\" RUST_CLIPPY=yes RUST_ERROR_FORMAT=json; ./make.py \"$@\" all-lib 2>&1; cd sys && exec ../make.py \"$@\" 2>&1"
 	],
 	"rust-analyzer.check.invocationStrategy": "once"
 }
