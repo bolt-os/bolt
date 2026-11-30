@@ -13,7 +13,7 @@ pub mod prop;
 #[cfg(test)]
 mod test_blob;
 
-pub use node::Node;
+pub use node::{CellCounts, Node};
 pub use parser::{Parse, PropParser};
 pub use prop::Prop;
 
@@ -204,7 +204,8 @@ impl<'dtb> Fdt<'dtb> {
     pub fn root(&self) -> Node<'_, 'dtb> {
         let mut parser = Parser::new(self.tree);
         assert!(parser.bump() == Ok(FDT_BEGIN_NODE));
-        parser.parse_node(self).unwrap()
+        // The root has no parent to give it cell counts.
+        parser.parse_node(self, CellCounts::DEFAULT).unwrap()
     }
 
     pub fn try_find_node(&self, path: &str) -> Result<Option<Node<'_, 'dtb>>> {

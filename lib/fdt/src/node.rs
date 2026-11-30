@@ -8,16 +8,53 @@ use crate::{
 };
 use core::fmt;
 
+/// How many cells the addresses and sizes in a node's children's `reg` and
+/// `ranges` take: the node's `#address-cells` and `#size-cells`.
+///
+/// They aren't inherited: a node without them gives its children the
+/// defaults, 2 and 1, whatever its own parent says.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CellCounts {
+    pub address: u32,
+    pub size: u32,
+}
+
+impl CellCounts {
+    pub const DEFAULT: CellCounts = CellCounts {
+        address: 2,
+        size: 1,
+    };
+}
+
+/// A node, which knows its parent's [`CellCounts`] as well as its own, so
+/// that reading its `reg` never has to look for its parent: a flattened tree
+/// can only find a parent by searching from the root.
 #[derive(Clone, Copy)]
 pub struct Node<'f, 'dtb: 'f> {
     pub(crate) fdt: &'f Fdt<'dtb>,
     pub name: &'dtb str,
     pub(crate) data: &'dtb [Cell],
+    /// The counts this node gives its children.
+    pub(crate) cells: CellCounts,
+    /// The counts its parent gives it, which its `reg` is read by.
+    pub(crate) parent_cells: CellCounts,
 }
 
 impl<'f, 'dtb: 'f> Node<'f, 'dtb> {
     pub fn fdt(&self) -> &'f Fdt<'dtb> {
         self.fdt
+    }
+
+    /// The cell counts this node gives its children, and its `ranges`'
+    /// child addresses.
+    pub fn cell_counts(&self) -> CellCounts {
+        self.cells
+    }
+
+    /// The cell counts its parent gives this node: its `reg`'s, and its
+    /// `ranges`' parent addresses.
+    pub fn parent_cell_counts(&self) -> CellCounts {
+        self.parent_cells
     }
 
     pub fn is_(&self, other: &'dtb str) -> bool {
@@ -35,7 +72,8 @@ impl<'f, 'dtb: 'f> Node<'f, 'dtb> {
     pub fn items(&self) -> impl Iterator<Item = NodeOrProp<'f, 'dtb>> {
         let mut parser = Parser::new(self.data);
         let fdt = self.fdt;
-        core::iter::from_fn(move || match parser.parse_item(fdt) {
+        let cells = self.cells;
+        core::iter::from_fn(move || match parser.parse_item(fdt, cells) {
             Ok(item) => Some(item),
             Err(Error::NoData) => None,
             Err(error) => unreachable!("{error:?}"),

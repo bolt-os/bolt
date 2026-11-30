@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // SPDX-FileCopyrightText:  2023-2026 xvanc <xvanc@trpn.cc>
 
-use crate::{Cell, Error, Node, Parse, PropParser, Result};
+use crate::{Cell, CellCounts, Error, Node, Parse, PropParser, Result};
 use core::{fmt, mem::size_of, ptr::NonNull};
 
 /// Node Property
@@ -156,18 +156,11 @@ pub struct Range {
 
 impl<'f, 'dtb: 'f> Parse<'f, 'dtb> for Range {
     fn parse(parser: &mut PropParser<'f, 'dtb>) -> Result<Self> {
-        let child_addr_cells = parser
-            .node()
-            .try_property_as::<u32>("#address-cells")?
-            .ok_or(Error::NotFound)?;
-        let parent_addr_cells = parser
-            .node()
-            .try_parent_property_as::<u32>("#address-cells")?
-            .ok_or(Error::NotFound)?;
-        let size_cells = parser
-            .node()
-            .try_property_as::<u32>("#size-cells")?
-            .ok_or(Error::NotFound)?;
+        let CellCounts {
+            address: child_addr_cells,
+            size: size_cells,
+        } = parser.node().cell_counts();
+        let parent_addr_cells = parser.node().parent_cell_counts().address;
 
         if child_addr_cells > 3 || parent_addr_cells > 2 || size_cells > 2 {
             return Err(Error::InvalidPropType);
@@ -211,14 +204,10 @@ pub struct Reg {
 
 impl<'f, 'dtb: 'f> Parse<'f, 'dtb> for Reg {
     fn parse(parser: &mut PropParser<'f, 'dtb>) -> Result<Self> {
-        let addr_cells = parser
-            .node()
-            .try_parent_property_as::<u32>("#address-cells")?
-            .unwrap_or(2);
-        let size_cells = parser
-            .node()
-            .try_parent_property_as::<u32>("#size-cells")?
-            .unwrap_or(1);
+        let CellCounts {
+            address: addr_cells,
+            size: size_cells,
+        } = parser.node().parent_cell_counts();
 
         if addr_cells > 2 || size_cells > 2 {
             return Err(Error::InvalidPropType);
@@ -242,6 +231,7 @@ impl<'f, 'dtb: 'f> Parse<'f, 'dtb> for Reg {
 
 #[cfg(test)]
 mod tests {
+    use super::Range;
     use crate::test_blob::Builder;
 
     /// A property is aligned only to a cell: two 8-byte properties in a row
@@ -265,5 +255,52 @@ mod tests {
         assert_eq!(misaligned, 1);
         assert_eq!(a.u64(), Ok(0x0123_4567_89ab_cdef));
         assert_eq!(b.u64(), Ok(0xfedc_ba98_7654_3210));
+    }
+
+    /// `#address-cells` and `#size-cells` come from the immediate parent,
+    /// never a grandparent: a parent without them gives the defaults, 2 and 1.
+    #[test]
+    fn reg_cells_from_parent_only() {
+        let mut b = Builder::new();
+        b.begin("")
+            .cells("#address-cells", &[1])
+            .cells("#size-cells", &[1]);
+        b.begin("bus");
+        b.begin("dev@0")
+            .cells("reg", &[0x1, 0x2000_0000, 0x1000])
+            .end();
+        b.end();
+        b.end();
+        let blob = b.finish();
+        let fdt = blob.fdt();
+
+        let dev = fdt.find_node("/bus/dev@0").unwrap();
+        let reg = dev.reg_by_index(0).unwrap();
+        assert_eq!((reg.addr, reg.size), (0x1_2000_0000, 0x1000));
+    }
+
+    /// `ranges` maps the node's own address space, by its own cell counts,
+    /// into its parent's, by the parent's.
+    #[test]
+    fn ranges_cells() {
+        let mut b = Builder::new();
+        b.begin("")
+            .cells("#address-cells", &[2])
+            .cells("#size-cells", &[2]);
+        b.begin("soc")
+            .cells("#address-cells", &[1])
+            .cells("#size-cells", &[1])
+            .cells("ranges", &[0x1000, 0x0, 0x8000_0000, 0x100])
+            .end();
+        b.end();
+        let blob = b.finish();
+        let fdt = blob.fdt();
+
+        let soc = fdt.find_node("/soc").unwrap();
+        let range = soc.property_as::<Range>("ranges").unwrap();
+        assert_eq!(
+            (range.child_addr, range.parent_addr, range.size),
+            (0x1000, 0x8000_0000, 0x100)
+        );
     }
 }

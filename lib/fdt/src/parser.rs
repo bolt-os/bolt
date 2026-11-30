@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // SPDX-FileCopyrightText:  2023-2026 xvanc <xvanc@trpn.cc>
 
-use crate::{Cell, Error, Fdt, Node, Prop, Result, node::NodeOrProp};
+use crate::{
+    Cell, Error, Fdt, Node, Prop, Result,
+    node::{CellCounts, NodeOrProp},
+};
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 use core::{
@@ -103,17 +106,33 @@ impl<'dtb> Parser<'dtb> {
 }
 
 impl<'f, 'dtb: 'f> Parser<'dtb> {
-    pub(crate) fn parse_node(&mut self, fdt: &'f Fdt<'dtb>) -> Result<Node<'f, 'dtb>> {
+    /// Parses a node, whose parent gives it `parent_cells`. Finding where
+    /// the node ends passes over its properties, which come before its
+    /// children, so its own cell counts are read on the way.
+    pub(crate) fn parse_node(
+        &mut self,
+        fdt: &'f Fdt<'dtb>,
+        parent_cells: CellCounts,
+    ) -> Result<Node<'f, 'dtb>> {
         let name = self.parse_str()?;
         let start = self.position;
+        let mut cells = CellCounts::DEFAULT;
         let data = loop {
             match self.bump()? {
                 FDT_BEGIN_NODE => {
-                    let _ = self.parse_node(fdt)?;
+                    let _ = self.parse_node(fdt, cells)?;
                 }
                 FDT_PROP => {
-                    let len = self.bump()?.get();
-                    self.parse_bytes(len as usize + 4)?;
+                    let len = self.bump()?.get() as usize;
+                    let nameoff = self.bump()?.get();
+                    let value = self.parse_cells(len.div_ceil(4))?;
+                    if let (4, [count]) = (len, value) {
+                        match fdt.get_string(nameoff) {
+                            Some("#address-cells") => cells.address = count.get(),
+                            Some("#size-cells") => cells.size = count.get(),
+                            _ => {}
+                        }
+                    }
                 }
                 FDT_NOP => {}
                 FDT_END_NODE => break &self.data[start..self.position - 1],
@@ -121,7 +140,13 @@ impl<'f, 'dtb: 'f> Parser<'dtb> {
                 _ => return Err(Error::MalformedDtb),
             }
         };
-        Ok(Node { name, data, fdt })
+        Ok(Node {
+            name,
+            data,
+            fdt,
+            cells,
+            parent_cells,
+        })
     }
 
     pub(crate) fn parse_prop(&mut self, fdt: &'f Fdt<'dtb>) -> Result<Prop<'dtb>> {
@@ -131,10 +156,16 @@ impl<'f, 'dtb: 'f> Parser<'dtb> {
         Ok(Prop { name, data })
     }
 
-    pub(crate) fn parse_item(&mut self, fdt: &'f Fdt<'dtb>) -> Result<NodeOrProp<'f, 'dtb>> {
+    /// Parses the next property or child of a node that gives its children
+    /// `cells`.
+    pub(crate) fn parse_item(
+        &mut self,
+        fdt: &'f Fdt<'dtb>,
+        cells: CellCounts,
+    ) -> Result<NodeOrProp<'f, 'dtb>> {
         loop {
             match self.bump()? {
-                FDT_BEGIN_NODE => break Ok(NodeOrProp::Node(self.parse_node(fdt)?)),
+                FDT_BEGIN_NODE => break Ok(NodeOrProp::Node(self.parse_node(fdt, cells)?)),
                 FDT_PROP => break Ok(NodeOrProp::Prop(self.parse_prop(fdt)?)),
                 FDT_NOP => (),
                 FDT_END => break Err(Error::NoData),
