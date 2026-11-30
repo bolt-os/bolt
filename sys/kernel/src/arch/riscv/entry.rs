@@ -51,7 +51,10 @@ use core::mem::offset_of;
 use elf::{DynTag, Rela, RelocKind};
 
 use super::csr::{Mode, Satp, Sstatus};
-use super::mmu::{KERNEL_START, MMU_INFO, MmuInfo, PAGE_SHIFT, PAGE_SIZE_2M, PTE_PPN_SHIFT, Pte};
+use super::mmu::{
+    self, DMAP_END_ENTRY, DMAP_END_ENTRY_SV39, DMAP_FIRST_ENTRY, KERNEL_START, MMU_INFO, MmuInfo,
+    PAGE_SHIFT, PAGE_SIZE_2M, PTE_PPN_SHIFT, Pte,
+};
 use super::sbi;
 use crate::arch::riscv::mmu::PAGE_SIZE;
 use crate::kern::console::println;
@@ -107,6 +110,8 @@ enum BootError {
     IrelativeUnsupported = 8,
     /// `startup` returned.
     StartupReturned = 9,
+    /// The image isn't loaded at a 2 MiB-aligned address, so it can't be mapped in 2 MiB pages.
+    MisalignedImage = 10,
 }
 
 // The boot page tables. Each is named for its level, counting from 1 at the
@@ -194,6 +199,14 @@ unsafe extern "C" fn _start() -> ! {
             sub         t1, t2, t1
             sd          t1, {mmu_kern_vmoffset}(s11)
         "#,
+        // The image is mapped in 2 MiB pages, which must be aligned.
+        r#"
+            lla         t1, __image_start
+            li          t2, {page_size_2m} - 1
+            and         t1, t1, t2
+            li          a0, {err_misaligned_image}
+            bnez        t1, .Lfail
+        "#,
         // Determine the maximum paging mode supported by the CPU.
         // We try each paging mode, from Sv57 to Sv39, until one is successful.
         // `MMU_INFO.paging_mode` can impose a maximum paging mode.
@@ -267,9 +280,8 @@ unsafe extern "C" fn _start() -> ! {
             linkptable  boot_ptable_l3, boot_ptable_l4
             linkptable  boot_ptable_l2, boot_ptable_l3
         "#,
-        // The kernel is always mapped in a single level-2 page table,
-        // representing the top 1GiB of the address space. Its 2 MiB pages need
-        // the image loaded at a 2 MiB-aligned address; nothing checks that yet.
+        // The kernel is always mapped in a single level-2 page table, representing the top 1GiB
+        // of the address space, in 2 MiB pages.
         r#"
             li          t0, {pte_map_flags}
             lla         t1, __image_start
@@ -288,13 +300,13 @@ unsafe extern "C" fn _start() -> ! {
         // otherwise. Entry 511 is the kernel's.
         r#"
             ld          t6, {mmu_root_ptable}(s11)
-            li          t1, 8 * 256
+            li          t1, 8 * {dmap_first_entry}
             add         t0, t6, t1
-            li          t1, 8 * 511
+            li          t1, 8 * {dmap_end_entry}
             lbu         t2, {mmu_paging_mode}(s11)
             addi        t2, t2, -{satp_mode_sv39}
             bgtz        t2, 1f
-            li          t1, 8 * 447
+            li          t1, 8 * {dmap_end_entry_sv39}
         1:  add         t1, t6, t1
             ld          t2, {mmu_max_page_size}(s11)
             li          t3, 0
@@ -393,6 +405,10 @@ unsafe extern "C" fn _start() -> ! {
         err_no_paging_mode = const BootError::NoPagingMode as isize,
         err_satp_no_fault = const BootError::SatpNoFault as isize,
         err_startup_returned = const BootError::StartupReturned as isize,
+        err_misaligned_image = const BootError::MisalignedImage as isize,
+        dmap_first_entry = const DMAP_FIRST_ENTRY,
+        dmap_end_entry = const DMAP_END_ENTRY,
+        dmap_end_entry_sv39 = const DMAP_END_ENTRY_SV39,
         // Interrupts off, no access to user memory, and the floating-point
         // and vector units off, so any use of them traps.
         sstatus_clear = const Sstatus::SIE
@@ -606,5 +622,6 @@ extern "C" fn startup(bootinfo: &BootInfo) -> ! {
         cpu.md.hartid.get(),
         bootinfo.dtb_paddr
     );
+    mmu::bootstrap();
     crate::kern::main()
 }
