@@ -48,8 +48,11 @@ impl<'dtb> Parser<'dtb> {
     }
 
     /// Parse a slice of cells
+    ///
+    /// At the end of the stream, this is [`Error::NoData`], except for no
+    /// cells at all, like an empty property's, which are always there.
     pub fn parse_cells(&mut self, len: usize) -> Result<&'dtb [Cell]> {
-        if self.is_empty() {
+        if self.is_empty() && len != 0 {
             return Err(Error::NoData);
         }
         let cells = self.data[self.position..]

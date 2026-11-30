@@ -300,3 +300,27 @@ pub enum NodeOrProp<'f, 'dtb: 'f> {
     Node(Node<'f, 'dtb>),
     Prop(Prop<'dtb>),
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::test_blob::Builder;
+
+    /// An empty property, like `interrupt-controller;`, last in its node.
+    #[test]
+    fn empty_property_last_in_node() {
+        let mut b = Builder::new();
+        b.begin("");
+        b.begin("plic")
+            .cells("#interrupt-cells", &[1])
+            .prop("interrupt-controller", &[])
+            .end();
+        b.end();
+        let blob = b.finish();
+        let fdt = blob.fdt();
+
+        let plic = fdt.find_node("/plic").unwrap();
+        let names: std::vec::Vec<&str> = plic.properties().map(|prop| prop.name).collect();
+        assert_eq!(names, ["#interrupt-cells", "interrupt-controller"]);
+        assert!(plic.property("interrupt-controller").unwrap().is_empty());
+    }
+}
