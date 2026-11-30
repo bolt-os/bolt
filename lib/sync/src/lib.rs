@@ -5,6 +5,7 @@
 #![cfg_attr(not(test), no_std)]
 
 mod env;
+pub mod mutex;
 mod shim;
 
 pub use env::Env;

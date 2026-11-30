@@ -5,11 +5,18 @@ SPDX-FileCopyrightText:  2026 xvanc <xvanc@trpn.cc>
 
 # sync
 
-Synchronization primitives whose algorithms don't depend on where they run. A lock is generic over
-an [`Env`]: what it needs from its surroundings. In the kernel, taking a spin lock raises the
-interrupt priority level; in libsystem, an environment could block and wake with futexes; in host
-tests, nothing needs raising. The kernel implements `Env` once and names its locks with type
-aliases, so it never spells the parameter out.
+Synchronization primitives whose algorithms don't depend on where they run.
+
+- [`Mutex<T, L>`](mutex::Mutex) is data and the lock around it, reached only through the
+  [`MutexGuard`](mutex::MutexGuard) that taking the lock returns. The lock is any
+  [`RawLock`](mutex::RawLock), a lock without data, so one `Mutex` serves every kind of lock.
+- [`SpinLock<E>`](mutex::spin::SpinLock) is a `RawLock` whose waiters spin. It can also be used
+  on its own, where there's no one value to protect.
+
+A lock like `SpinLock` is generic over an [`Env`]: what it needs from its surroundings. In the
+kernel, taking a spin lock raises the interrupt priority level; in libsystem, an environment could
+block and wake with futexes; in host tests, nothing needs raising. The kernel implements `Env`
+once and names its locks with type aliases, so it never spells the parameters out.
 
 ## Testing
 
@@ -25,12 +32,13 @@ The algorithms are tested on the host three ways, with `make test` in this direc
 lives in, and the hint in spin loops only through the crate's `shim` module, never through `core`
 directly. That means:
 
-- the protected data lives in `shim::UnsafeCell`, and is reached only through it: inside its `with`
-  and `with_mut` closures, or through the `ConstPtr` and `MutPtr` that `get` and `get_mut` return,
-  which a guard holds for as long as the lock is. A raw pointer taken out of a closure would hide
-  the access from loom;
+- the protected data lives in `shim::UnsafeCell`, and is reached only through it: inside its
+  `with_mut` closure (and `with`, in tests), or through the `MutPtr` that `get_mut` returns, which
+  a guard holds for as long as the lock is. A raw pointer taken out of a closure would hide the
+  access from loom. The shim has only what the crate uses: a new piece of loom's interface, like
+  the `ConstPtr` a read guard would hold, is added along with what uses it;
 - loom only switches threads at atomic operations, `spin_loop()` and thread operations. Dropping a
-  `ConstPtr` or `MutPtr` isn't one, so a pointer that outlives the store releasing a lock is only
+  `MutPtr` isn't one, so a pointer that outlives the store releasing a lock is only
   caught if one of those comes before it drops. A guard should drop its pointer *before* that store,
   which is also the order that's obviously right;
 - every spin loop calls `shim::spin_loop()`, which under loom lets another thread run: a loop that

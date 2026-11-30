@@ -6,7 +6,7 @@
 //!
 //! In the crate's own tests under `--cfg loom`, these are loom's, so it can
 //! explore every interleaving of them; otherwise they're `core`'s, and the
-//! cell and its pointers compile to plain pointers. Locks use only these,
+//! cell and its pointer compile to plain pointers. Locks use only these,
 //! never `core::sync::atomic` or `core::cell::UnsafeCell` directly.
 //!
 //! loom is a dev-dependency, so only the crate's unit tests can use it: a
@@ -15,17 +15,19 @@
 //!
 //! The cell's data is reached two ways, both as loom has them:
 //!
-//! - [`with`](UnsafeCell::with) and [`with_mut`](UnsafeCell::with_mut), for
-//!   an access that ends with a closure;
-//! - [`get`](UnsafeCell::get) and [`get_mut`](UnsafeCell::get_mut), which
-//!   return a [`ConstPtr`] or [`MutPtr`] that counts as an access for as long
-//!   as it lives. A guard holds one, so loom sees the data accessed for
-//!   exactly as long as the lock is held. A raw pointer taken out of a
-//!   closure would hide the access from loom instead.
+//! - [`with_mut`](UnsafeCell::with_mut), and in tests `with`, for an access
+//!   that ends with a closure;
+//! - [`get_mut`](UnsafeCell::get_mut), which returns a [`MutPtr`] that counts
+//!   as an access for as long as it lives. A guard holds one, so loom sees the
+//!   data accessed for exactly as long as the lock is held. A raw pointer
+//!   taken out of a closure would hide the access from loom instead.
+//!
+//! Only what the crate uses is here. Something new, like a read guard's
+//! `ConstPtr`, comes over from loom's interface when it's needed.
 
 #[cfg(all(loom, test))]
 pub(crate) use loom::{
-    cell::{ConstPtr, MutPtr, UnsafeCell},
+    cell::{MutPtr, UnsafeCell},
     hint::spin_loop,
     sync::atomic,
 };
@@ -44,11 +46,18 @@ impl<T> UnsafeCell<T> {
     pub(crate) const fn new(value: T) -> Self {
         Self(core::cell::UnsafeCell::new(value))
     }
+
+    /// The data, taking the cell apart.
+    pub(crate) fn into_inner(self) -> T {
+        self.0.into_inner()
+    }
 }
 
 #[cfg(not(all(loom, test)))]
 impl<T: ?Sized> UnsafeCell<T> {
-    /// Calls `f` with a pointer for reading the data.
+    /// Calls `f` with a pointer for reading the data. Only tests read through
+    /// the cell; a guard reads through its `MutPtr`.
+    #[cfg(test)]
     pub(crate) fn with<R>(&self, f: impl FnOnce(*const T) -> R) -> R {
         f(self.0.get())
     }
@@ -58,39 +67,9 @@ impl<T: ?Sized> UnsafeCell<T> {
         f(self.0.get())
     }
 
-    /// A pointer for reading the data, for as long as it lives.
-    pub(crate) fn get(&self) -> ConstPtr<T> {
-        ConstPtr(self.0.get())
-    }
-
     /// A pointer for writing the data, for as long as it lives.
     pub(crate) fn get_mut(&self) -> MutPtr<T> {
         MutPtr(self.0.get())
-    }
-}
-
-/// `loom::cell::ConstPtr` without loom: a `*const T` from
-/// [`UnsafeCell::get`].
-#[cfg(not(all(loom, test)))]
-pub(crate) struct ConstPtr<T: ?Sized>(*const T);
-
-#[cfg(not(all(loom, test)))]
-impl<T: ?Sized> ConstPtr<T> {
-    /// The data, as a reference.
-    ///
-    /// # Safety
-    ///
-    /// As for dereferencing a `*const T`: nothing may write the data while
-    /// the reference lives.
-    pub(crate) unsafe fn deref(&self) -> &T {
-        // SAFETY: The pointer came from a live `UnsafeCell`; the caller
-        // ensures nothing writes the data meanwhile.
-        unsafe { &*self.0 }
-    }
-
-    /// Calls `f` with the pointer.
-    pub(crate) fn with<R>(&self, f: impl FnOnce(*const T) -> R) -> R {
-        f(self.0)
     }
 }
 
@@ -101,19 +80,6 @@ pub(crate) struct MutPtr<T: ?Sized>(*mut T);
 
 #[cfg(not(all(loom, test)))]
 impl<T: ?Sized> MutPtr<T> {
-    /// The data, as a mutable reference.
-    ///
-    /// # Safety
-    ///
-    /// As for dereferencing a `*mut T`: nothing else may reach the data while
-    /// the reference lives.
-    #[allow(clippy::mut_from_ref, reason = "mirrors loom's MutPtr::deref")]
-    pub(crate) unsafe fn deref(&self) -> &mut T {
-        // SAFETY: The pointer came from a live `UnsafeCell`; the caller
-        // ensures nothing else reaches the data meanwhile.
-        unsafe { &mut *self.0 }
-    }
-
     /// Calls `f` with the pointer.
     pub(crate) fn with<R>(&self, f: impl FnOnce(*mut T) -> R) -> R {
         f(self.0)
@@ -193,10 +159,10 @@ mod tests {
         });
     }
 
-    /// The same handover through `get_mut` and `get`, as a guard holds them:
-    /// the access lasts until the pointer drops.
+    /// The same handover, written through `get_mut`'s pointer, as a guard
+    /// holds it: the access lasts until the pointer drops.
     #[test]
-    fn publish_with_pointers() {
+    fn publish_with_pointer() {
         model(|| {
             let shared = Shared::new();
             let writer = {
@@ -205,18 +171,15 @@ mod tests {
                     {
                         let data = shared.data.get_mut();
                         // SAFETY: No one reads `data` until `ready` is set.
-                        unsafe { *data.deref() = 42 };
+                        data.with(|p| unsafe { *p = 42 });
                     }
                     shared.ready.store(true, Ordering::Release);
                 })
             };
 
             shared.wait();
-            {
-                let data = shared.data.get();
-                // SAFETY: `ready` was set after the writer's pointer dropped.
-                assert_eq!(unsafe { *data.deref() }, 42);
-            }
+            // SAFETY: `ready` was set after the writer's pointer dropped.
+            assert_eq!(shared.data.with(|p| unsafe { *p }), 42);
             writer.join().unwrap();
         });
     }
