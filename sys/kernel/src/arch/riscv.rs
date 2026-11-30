@@ -7,7 +7,7 @@ mod cpu;
 mod csr;
 mod entry;
 pub mod ipl;
-mod mmu;
+pub mod mmu;
 mod sbi;
 mod trap;
 

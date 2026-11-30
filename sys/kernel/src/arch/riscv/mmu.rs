@@ -18,6 +18,7 @@ use crate::{
 /// log2 of the size of a base page.
 pub const PAGE_SHIFT: u32 = 12;
 pub const PAGE_SIZE: usize = 1 << PAGE_SHIFT;
+pub const PAGE_OFFSET_MASK: usize = PAGE_SIZE - 1;
 
 /// log2 of the number of entries in a table: each level resolves this many
 /// more bits of an address.
