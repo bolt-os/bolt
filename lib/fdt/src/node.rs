@@ -245,6 +245,10 @@ impl<'f, 'dtb: 'f> Node<'f, 'dtb> {
             .unwrap_or_default()
     }
 
+    pub fn device_type(&self) -> Option<&'dtb str> {
+        self.property_as::<&str>("device_type")
+    }
+
     pub fn reg(&self) -> Result<impl Iterator<Item = Result<Reg>> + '_> {
         let reg = self.property("reg");
         if let Some(prop) = reg {
