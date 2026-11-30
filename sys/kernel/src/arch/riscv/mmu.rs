@@ -126,6 +126,10 @@ pub(super) static mut MMU_INFO: MmuInfo = MmuInfo {
 };
 
 /// The kernel's address space, as `_start` set it up.
+#[expect(
+    clippy::deref_addrof,
+    reason = "its suggestion, `&MMU_INFO`, is a reference to a `static mut`, which is denied"
+)]
 pub(super) fn info() -> &'static MmuInfo {
     // SAFETY: `_start` is done writing `MMU_INFO` before any Rust code that
     // could call this runs, and nothing writes it again.
