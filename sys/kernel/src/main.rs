@@ -11,3 +11,4 @@
 
 mod arch;
 mod kern;
+mod vm;
