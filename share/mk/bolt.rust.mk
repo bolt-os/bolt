@@ -213,6 +213,11 @@ CLEANDIRS+=	${_BS_DIR}
 # The crate. The old output is removed first, so a failed build can't leave
 # one behind that looks up to date.
 #
+# rustc names an rlib in its dep-info by file name alone (libfoo.rlib:), even
+# when --emit gives it a path, so bmake would never match that rule to the
+# target, and only CRATE_ROOT would rebuild the crate. The rule is renamed to
+# the whole path. A binary is already named by its path.
+#
 _RUST_DEPFILE=	${.OBJDIR}/${CRATE}.d
 RUST_OUT=	${_RUST_OUT}
 
@@ -228,8 +233,10 @@ ${_RUST_OUT}:	${CRATE_ROOT} ${_RUST_PREREQS}
 	    ${_RUST_REMAP} ${_RUST_FEATUREFLAGS} ${_RUST_CRATEFLAGS} \
 	    ${_RUST_BSARGS} ${RUSTFLAGS} ${_RUST_DIAGFLAGS} \
 	    --emit=link=${.TARGET},dep-info=${_RUST_DEPFILE} ${CRATE_ROOT:tA}
+	${_Q}${SED} -e 's|^${.TARGET:T}:|${.TARGET}:|' ${_RUST_DEPFILE} > ${_RUST_DEPFILE}.tmp
+	${_Q}mv ${_RUST_DEPFILE}.tmp ${_RUST_DEPFILE}
 
-CLEANFILES+=	${_RUST_OUT} ${_RUST_DEPFILE}
+CLEANFILES+=	${_RUST_OUT} ${_RUST_DEPFILE} ${_RUST_DEPFILE}.tmp
 # Debug info for host programs on macOS.
 CLEANDIRS+=	${_RUST_OUT}.dSYM
 

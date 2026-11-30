@@ -48,6 +48,7 @@ NM=		${_LLVM_BINDIR}/llvm-nm
 READOBJ=	${_LLVM_BINDIR}/llvm-readobj
 
 AWK=		awk
+SED=		sed
 
 #
 # Target specifications, by the names Makefiles give RUST_TARGET. A spec's
