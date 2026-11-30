@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText:  2023-2026 xvanc <xvanc@trpn.cc>
 
 #![doc = include_str!("../README.md")]
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 
 #[cfg(feature = "alloc")]
 extern crate alloc;
@@ -10,6 +10,8 @@ extern crate alloc;
 pub mod node;
 pub mod parser;
 pub mod prop;
+#[cfg(test)]
+mod test_blob;
 
 pub use node::Node;
 pub use parser::{Parse, PropParser};
@@ -259,3 +261,69 @@ pub struct MemoryReservation {
 unsafe impl bytemuck::Zeroable for MemoryReservation {}
 // SAFETY: As for Zeroable.
 unsafe impl bytemuck::Pod for MemoryReservation {}
+
+#[cfg(test)]
+mod tests {
+    use crate::prop::Reg;
+    use crate::test_blob::{Blob, Builder};
+
+    /// A small tree laid out like QEMU's virt board.
+    fn virt() -> Blob {
+        let mut b = Builder::new();
+        b.reserve(0x8000_0000, 0x20_0000);
+        b.begin("")
+            .cells("#address-cells", &[2])
+            .cells("#size-cells", &[2])
+            .string_prop("compatible", "riscv-virtio");
+        b.begin("chosen")
+            .string_prop("stdout-path", "/soc/serial@10000000")
+            .end();
+        b.begin("memory@80000000")
+            .string_prop("device_type", "memory")
+            .cells("reg", &[0, 0x8000_0000, 0, 0x4000_0000])
+            .end();
+        b.begin("cpus")
+            .cells("#address-cells", &[1])
+            .cells("#size-cells", &[0])
+            .cells("timebase-frequency", &[10_000_000]);
+        for hart in 0..2 {
+            b.begin(&std::format!("cpu@{hart}"))
+                .string_prop("device_type", "cpu")
+                .cells("reg", &[hart])
+                .end();
+        }
+        b.end();
+        b.end();
+        b.finish()
+    }
+
+    #[test]
+    fn reads_a_tree() {
+        let blob = virt();
+        let fdt = blob.fdt();
+
+        let rsv = fdt.memory_reservations;
+        assert_eq!(rsv.len(), 1);
+        assert_eq!(
+            (rsv[0].addr.get(), rsv[0].size.get()),
+            (0x8000_0000, 0x20_0000)
+        );
+
+        let memory = fdt.find_node("/memory@80000000").unwrap();
+        let regs: std::vec::Vec<Reg> = memory.reg().unwrap().map(Result::unwrap).collect();
+        assert_eq!(regs.len(), 1);
+        assert_eq!((regs[0].addr, regs[0].size), (0x8000_0000, 0x4000_0000));
+
+        let harts: std::vec::Vec<u32> = fdt
+            .cpus()
+            .map(|cpu| cpu.property("reg").unwrap().u32().unwrap())
+            .collect();
+        assert_eq!(harts, [0, 1]);
+
+        assert_eq!(
+            fdt.property_as::<&str>("/chosen/stdout-path"),
+            Some("/soc/serial@10000000")
+        );
+        assert!(fdt.find_node("/soc").is_none());
+    }
+}

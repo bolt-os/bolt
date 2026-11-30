@@ -239,3 +239,31 @@ impl<'f, 'dtb: 'f> Parse<'f, 'dtb> for Reg {
         Ok(Reg { addr, size })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::test_blob::Builder;
+
+    /// A property is aligned only to a cell: two 8-byte properties in a row
+    /// sit 20 bytes apart, so one of them isn't 8-byte aligned.
+    #[test]
+    fn u64_at_any_cell() {
+        let mut b = Builder::new();
+        b.begin("")
+            .cells("a", &[0x0123_4567, 0x89ab_cdef])
+            .cells("b", &[0xfedc_ba98, 0x7654_3210])
+            .end();
+        let blob = b.finish();
+        let fdt = blob.fdt();
+        let root = fdt.root();
+
+        let (a, b) = (root.property("a").unwrap(), root.property("b").unwrap());
+        let misaligned = [a, b]
+            .iter()
+            .filter(|prop| prop.as_slice().as_ptr() as usize % 8 != 0)
+            .count();
+        assert_eq!(misaligned, 1);
+        assert_eq!(a.u64(), Ok(0x0123_4567_89ab_cdef));
+        assert_eq!(b.u64(), Ok(0xfedc_ba98_7654_3210));
+    }
+}
