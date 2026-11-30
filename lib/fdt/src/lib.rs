@@ -93,16 +93,32 @@ unsafe impl bytemuck::Zeroable for FdtHeader {}
 unsafe impl bytemuck::Pod for FdtHeader {}
 
 impl FdtHeader {
+    /// The header at the start of `bytes`, if it's a device tree's, and of a
+    /// version this crate reads: 17, or a later one that a version 17 reader
+    /// can read. Version 17 is the first with the structure block's size.
     pub fn new(bytes: &[u8]) -> Result<&FdtHeader, Error> {
-        let header = bytemuck::try_from_bytes::<FdtHeader>(&bytes[..size_of::<FdtHeader>()])?;
+        let bytes = bytes
+            .get(..size_of::<FdtHeader>())
+            .ok_or(Error::InvalidSlice)?;
+        let header = bytemuck::try_from_bytes::<FdtHeader>(bytes)?;
         if header.magic.get() != 0xd00dfeed {
             return Err(Error::InvalidHeader);
+        }
+        if header.version.get() < 17 || header.last_compatible_version.get() > 17 {
+            return Err(Error::UnsupportedVersion);
         }
         Ok(header)
     }
 }
 
 pub type Cell = u32_be;
+
+/// The `size` bytes at `offset` in the blob, as the header places a block.
+fn block(dtb: &[u8], offset: u32_be, size: usize) -> Result<&[u8]> {
+    dtb.get(offset.get() as usize..)
+        .and_then(|rest| rest.get(..size))
+        .ok_or(Error::MalformedDtb)
+}
 
 /// Flattened Device Tree
 #[derive(Clone, Copy, Debug)]
@@ -118,9 +134,21 @@ pub struct Fdt<'dtb> {
 impl<'dtb> Fdt<'dtb> {
     /// Create an `Fdt` from a buffer
     ///
+    /// The whole blob is checked once, here, so walking the tree afterwards
+    /// can't fail on a malformed blob.
+    ///
     /// # Errors
     ///
-    /// This function
+    /// - [`Error::InvalidSlice`]: `dtb` is shorter than the header, or isn't
+    ///   the size the header gives.
+    /// - [`Error::InvalidHeader`]: it isn't a device tree.
+    /// - [`Error::UnsupportedVersion`]: its version isn't one this crate reads.
+    /// - [`Error::MalformedDtb`]: a block lies outside the blob, the memory
+    ///   reservations don't end, or the structure block is malformed.
+    /// - [`Error::UnexpectedEndOfStream`]: the structure block stops short.
+    /// - [`Error::InvalidUtf8`]: the strings block, or a node's name, isn't
+    ///   UTF-8.
+    /// - [`Error::InvalidData`]: the blob isn't aligned for its structures.
     pub fn new(dtb: &'dtb [u8]) -> Result<Fdt<'dtb>, Error> {
         let header = FdtHeader::new(dtb)?;
         if header.total_size.get() as usize != dtb.len() {
@@ -151,37 +179,49 @@ impl<'dtb> Fdt<'dtb> {
     }
 
     fn new_(header: &'dtb FdtHeader, dtb: &'dtb [u8]) -> Result<Fdt<'dtb>> {
-        let tree = bytemuck::try_cast_slice::<_, Cell>(
-            &dtb[header.struct_offset.get() as usize..][..header.struct_size.get() as usize],
-        )?;
-        let strs = core::str::from_utf8(
-            &dtb[header.string_offset.get() as usize..][..header.string_size.get() as usize],
-        )
+        let tree = bytemuck::try_cast_slice::<_, Cell>(block(
+            dtb,
+            header.struct_offset,
+            header.struct_size.get() as usize,
+        )?)?;
+        let strs = core::str::from_utf8(block(
+            dtb,
+            header.string_offset,
+            header.string_size.get() as usize,
+        )?)
         .map_err(|_| Error::InvalidUtf8)?;
 
+        // The reservations end with an entry of zeros, which must be in the
+        // blob.
         let memory_reservations = {
-            let mut len = 0;
-            let offset = header.rsvmap_offset.get() as usize;
+            let rsvmap = dtb
+                .get(header.rsvmap_offset.get() as usize..)
+                .ok_or(Error::MalformedDtb)?;
             let entry_size = size_of::<MemoryReservation>();
+            let mut len = 0;
             loop {
-                let offset = offset + len * entry_size;
-                let entry =
-                    bytemuck::try_from_bytes::<MemoryReservation>(&dtb[offset..][..entry_size])?;
+                let entry = rsvmap
+                    .get(len * entry_size..)
+                    .and_then(|rest| rest.get(..entry_size))
+                    .ok_or(Error::MalformedDtb)?;
+                let entry = bytemuck::try_from_bytes::<MemoryReservation>(entry)?;
                 if entry.addr == 0 && entry.size == 0 {
                     break;
                 }
                 len += 1;
             }
-            bytemuck::try_cast_slice::<_, MemoryReservation>(&dtb[offset..][..entry_size * len])?
+            bytemuck::try_cast_slice::<_, MemoryReservation>(&rsvmap[..entry_size * len])?
         };
 
-        Ok(Fdt {
+        let fdt = Fdt {
             dtb,
             header,
             memory_reservations,
             tree,
             strs,
-        })
+        };
+        parser::check(&fdt)?;
+        Ok(fdt)
     }
 
     /// Returns a pointer to the underlying device tree blob
@@ -202,6 +242,7 @@ impl<'dtb> Fdt<'dtb> {
     }
 
     pub fn root(&self) -> Node<'_, 'dtb> {
+        // `new` checked the structure block, which starts with the root.
         let mut parser = Parser::new(self.tree);
         assert!(parser.bump() == Ok(FDT_BEGIN_NODE));
         // The root has no parent to give it cell counts.
@@ -266,7 +307,8 @@ unsafe impl bytemuck::Pod for MemoryReservation {}
 #[cfg(test)]
 mod tests {
     use crate::prop::Reg;
-    use crate::test_blob::{Blob, Builder};
+    use crate::test_blob::{Blob, Builder, header};
+    use crate::{Error, Fdt};
 
     /// A small tree laid out like QEMU's virt board.
     fn virt() -> Blob {
@@ -326,5 +368,108 @@ mod tests {
             Some("/soc/serial@10000000")
         );
         assert!(fdt.find_node("/soc").is_none());
+    }
+
+    /// A root with one property, `p = <1>`: its name offset is the fifth
+    /// cell of the structure block.
+    fn one_prop() -> Blob {
+        let mut b = Builder::new();
+        b.begin("").cells("p", &[1]).end();
+        b.finish()
+    }
+
+    fn parse(blob: &Blob) -> Result<(), Error> {
+        Fdt::new(blob.bytes()).map(|_| ())
+    }
+
+    #[test]
+    fn rejects_short_buffer() {
+        let blob = Blob::new(&virt().bytes()[..16]);
+        assert_eq!(parse(&blob), Err(Error::InvalidSlice));
+    }
+
+    #[test]
+    fn rejects_blocks_past_the_end() {
+        let mut blob = virt();
+        blob.set(header::STRUCT_SIZE, 0x10_0000);
+        assert_eq!(parse(&blob), Err(Error::MalformedDtb));
+
+        let mut blob = virt();
+        blob.set(header::STRUCT_OFFSET, u32::MAX);
+        assert_eq!(parse(&blob), Err(Error::MalformedDtb));
+    }
+
+    #[test]
+    fn rejects_unterminated_reservations() {
+        // Point the reservation map at the last 8 bytes: no whole entry,
+        // and no terminating one.
+        let mut blob = virt();
+        let total_size = blob.get(header::TOTAL_SIZE);
+        blob.set(header::RSVMAP_OFFSET, total_size - 8);
+        assert_eq!(parse(&blob), Err(Error::MalformedDtb));
+    }
+
+    #[test]
+    fn rejects_unsupported_versions() {
+        // Version 16 has no structure block size.
+        let mut b = Builder::new();
+        b.begin("").end();
+        b.version = 16;
+        assert_eq!(parse(&b.finish()), Err(Error::UnsupportedVersion));
+
+        // A version 18 that a version 17 reader can't read.
+        b.version = 18;
+        b.last_compatible_version = 18;
+        assert_eq!(parse(&b.finish()), Err(Error::UnsupportedVersion));
+
+        // A version 18 that a version 17 reader can.
+        b.last_compatible_version = 17;
+        assert_eq!(parse(&b.finish()), Ok(()));
+    }
+
+    #[test]
+    fn rejects_bad_name_offset() {
+        let mut blob = one_prop();
+        let nameoff = blob.get(header::STRUCT_OFFSET) as usize + 4 * 4;
+        assert_eq!(blob.get(nameoff), 0);
+        blob.set(nameoff, 0x1000);
+        assert_eq!(parse(&blob), Err(Error::MalformedDtb));
+    }
+
+    #[test]
+    fn rejects_unbalanced_nodes() {
+        // A node that never ends.
+        let mut b = Builder::new();
+        b.begin("").begin("open");
+        assert_eq!(parse(&b.finish()), Err(Error::MalformedDtb));
+
+        // A node ending twice.
+        let mut b = Builder::new();
+        b.begin("").end().end();
+        assert_eq!(parse(&b.finish()), Err(Error::MalformedDtb));
+
+        // A second root.
+        let mut b = Builder::new();
+        b.begin("").end().begin("").end();
+        assert_eq!(parse(&b.finish()), Err(Error::MalformedDtb));
+    }
+
+    #[test]
+    fn rejects_structure_without_end() {
+        // Drop FDT_END, the structure block's last cell.
+        let mut blob = virt();
+        let size = blob.get(header::STRUCT_SIZE);
+        blob.set(header::STRUCT_SIZE, size - 4);
+        assert_eq!(parse(&blob), Err(Error::UnexpectedEndOfStream));
+    }
+
+    #[test]
+    fn rejects_value_past_the_block() {
+        // Make `p`'s length run past the structure block.
+        let mut blob = one_prop();
+        let len = blob.get(header::STRUCT_OFFSET) as usize + 3 * 4;
+        assert_eq!(blob.get(len), 4);
+        blob.set(len, 0x1000);
+        assert_eq!(parse(&blob), Err(Error::UnexpectedEndOfStream));
     }
 }

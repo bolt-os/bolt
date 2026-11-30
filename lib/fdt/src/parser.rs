@@ -151,7 +151,9 @@ impl<'f, 'dtb: 'f> Parser<'dtb> {
 
     pub(crate) fn parse_prop(&mut self, fdt: &'f Fdt<'dtb>) -> Result<Prop<'dtb>> {
         let len = self.bump()?.get() as usize;
-        let name = fdt.get_string(self.bump()?.get()).unwrap();
+        let name = fdt
+            .get_string(self.bump()?.get())
+            .ok_or(Error::MalformedDtb)?;
         let data = self.parse_bytes_raw(len)?;
         Ok(Prop { name, data })
     }
@@ -171,6 +173,40 @@ impl<'f, 'dtb: 'f> Parser<'dtb> {
                 FDT_END => break Err(Error::NoData),
                 _ => return Err(Error::MalformedDtb),
             }
+        }
+    }
+}
+
+/// Checks the whole structure block, once, so that walking it can't fail
+/// later: it holds a single root, every node ends, each property's name is
+/// in the strings block and its value fits, and FDT_END follows the root.
+pub(crate) fn check(fdt: &Fdt<'_>) -> Result<()> {
+    // Running out of cells anywhere means the block stopped short.
+    let short = |error| match error {
+        Error::NoData => Error::UnexpectedEndOfStream,
+        error => error,
+    };
+    let mut parser = Parser::new(fdt.tree);
+    let mut depth = 0usize;
+    let mut root_seen = false;
+    loop {
+        match parser.bump().map_err(short)? {
+            FDT_BEGIN_NODE if depth > 0 || !root_seen => {
+                parser.parse_str().map_err(short)?;
+                depth += 1;
+                root_seen = true;
+            }
+            FDT_END_NODE if depth > 0 => depth -= 1,
+            FDT_PROP if depth > 0 => {
+                let len = parser.bump().map_err(short)?.get() as usize;
+                let nameoff = parser.bump().map_err(short)?.get();
+                fdt.get_string(nameoff).ok_or(Error::MalformedDtb)?;
+                parser.parse_cells(len.div_ceil(4)).map_err(short)?;
+            }
+            // Not before the root, which `Fdt::root` expects first.
+            FDT_NOP if root_seen => {}
+            FDT_END if depth == 0 && root_seen => return Ok(()),
+            _ => return Err(Error::MalformedDtb),
         }
     }
 }

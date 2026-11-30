@@ -11,6 +11,14 @@ use crate::Fdt;
 const FDT_MAGIC: u32 = 0xd00d_feed;
 const HEADER_SIZE: usize = 40;
 
+/// The header's fields, as byte offsets, for tests that break them.
+pub(crate) mod header {
+    pub const TOTAL_SIZE: usize = 4;
+    pub const STRUCT_OFFSET: usize = 8;
+    pub const RSVMAP_OFFSET: usize = 16;
+    pub const STRUCT_SIZE: usize = 36;
+}
+
 const BEGIN_NODE: u32 = 1;
 const END_NODE: u32 = 2;
 const PROP: u32 = 3;
@@ -167,6 +175,17 @@ impl Blob {
 
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         &mut bytemuck::cast_slice_mut(&mut self.words)[..self.len]
+    }
+
+    /// Reads the 32-bit big-endian value at byte `offset`.
+    pub fn get(&self, offset: usize) -> u32 {
+        u32::from_be_bytes(self.bytes()[offset..offset + 4].try_into().unwrap())
+    }
+
+    /// Overwrites the 32-bit big-endian value at byte `offset`, to break the
+    /// blob in some way.
+    pub fn set(&mut self, offset: usize, value: u32) {
+        self.bytes_mut()[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
     }
 
     /// Parses the blob, which the test expects to succeed.
