@@ -1,17 +1,29 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText:  2022-2026 xvanc <xvanc@trpn.cc>
+#
+# For building outside the bolt tree, from the mirror, and for the crate's host
+# tests (`make test`). The tree builds the crate with its Makefile and ignores
+# this file.
+
 [package]
-name = "vmem"
+name = "bolt-vmem"
 version = "0.1.0"
 edition = "2021"
+license = "BSD-3-Clause AND BSD-2-Clause"
+description = "The vmem resource allocator, after Bonwick and Adams"
+repository = "https://github.com/bolt-os/bolt"
+readme = "README.md"
+# Used from the mirror as a git dependency; not on crates.io yet.
+publish = false
 
-[features]
-default = ["log"]
-log = ["dep:log"]
+[lib]
+name = "vmem"
 
 [dependencies]
-bitflags = "<2"
-spin = "*"
-log = { version = "*", optional = true }
+sync = { package = "bolt-sync", path = "../sync" }
 
-[dev-dependencies]
-libc = "*"
-pretty_env_logger = "*"
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
