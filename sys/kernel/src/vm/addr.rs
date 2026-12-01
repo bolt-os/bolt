@@ -20,6 +20,7 @@ macro_rules! addr_wrapper {
         #[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
         pub struct $name(usize);
 
+        #[allow(dead_code)]
         impl $name {
             /// Nothing about `addr` is checked.
             pub const fn new(addr: usize) -> $name {
