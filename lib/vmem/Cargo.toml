@@ -1,0 +1,17 @@
+[package]
+name = "vmem"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = ["log"]
+log = ["dep:log"]
+
+[dependencies]
+bitflags = "<2"
+spin = "*"
+log = { version = "*", optional = true }
+
+[dev-dependencies]
+libc = "*"
+pretty_env_logger = "*"
