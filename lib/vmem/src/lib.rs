@@ -462,7 +462,8 @@ struct VmemInner {
     segment_list: SegmentList,
     allocation_table: AllocationTable,
     freelist: FreeLists,
-    last_alloc: *mut Bt,
+    /// Where next fit starts looking: the end of the latest allocation.
+    next_fit: usize,
     bytes_total: usize,
     bytes_allocated: usize,
 }
@@ -528,7 +529,7 @@ impl<'name, 'src, L: RawLock> Vmem<'name, 'src, L> {
                 lists: [SegmentQueue::EMPTY; NUM_FREE_LISTS],
             },
             segment_list: SegmentList::new(),
-            last_alloc: ptr::null_mut(),
+            next_fit: 0,
             bytes_total: 0,
             bytes_allocated: 0,
         };
@@ -603,7 +604,7 @@ impl<L: RawLock> Vmem<'_, '_, L> {
 
             // Insert the segment into the allocation table.
             l.allocation_table.insert(bt);
-            l.last_alloc = bt;
+            l.next_fit = (*bt).base.saturating_add((*bt).size);
 
             l.bytes_allocated += layout.size;
 
@@ -715,6 +716,7 @@ impl<L: RawLock> Vmem<'_, '_, L> {
                 );
 
                 l.allocation_table.remove(bt);
+                l.bytes_allocated -= alloc_size;
 
                 let (prev, next) = l.merge(bt);
 
@@ -724,17 +726,9 @@ impl<L: RawLock> Vmem<'_, '_, L> {
                     if (*prev).kind == BtKind::SpanImported {
                         // Remove the span marker and the now free segment from the
                         // arena's segment list.
-
-                        if l.last_alloc == bt {
-                            if (*bt).segment_list_link.next.is_null() {
-                                l.last_alloc = l.segment_list.head;
-                            } else {
-                                l.last_alloc = (*bt).segment_list_link.next;
-                            }
-                        }
-
                         l.segment_list.remove(prev);
                         l.segment_list.remove(bt);
+                        l.bytes_total -= (*prev).size;
 
                         release_span = prev;
                         free_bts[0] = prev;
@@ -745,17 +739,6 @@ impl<L: RawLock> Vmem<'_, '_, L> {
 
                 (*bt).kind = BtKind::Free;
                 l.freelist.insert(bt);
-                l.bytes_allocated -= alloc_size;
-            }
-        }
-
-        if l.last_alloc == bt {
-            // SAFETY: `bt` is still a live tag: it's only freed below, after the lock is dropped.
-            let next = unsafe { (*bt).segment_list_link.next };
-            if next.is_null() {
-                l.last_alloc = l.segment_list.head;
-            } else {
-                l.last_alloc = next;
             }
         }
 
@@ -815,41 +798,29 @@ impl VmemInner {
     }
 
     fn choose_next_fit(&mut self, layout: &Layout) -> Option<(*mut Bt, usize)> {
-        // Start searching from the most recent allocation.
-        let start = if self.last_alloc.is_null() {
-            self.segment_list.head
-        } else {
-            self.last_alloc
-        };
-        let mut bt = start;
+        // Search from the end of the latest allocation to the end of the arena first, then
+        // wrap around and search all of it.
+        let mut after = *layout;
+        after.minaddr = cmp::max(after.minaddr, self.next_fit);
+        self.choose_first_fit(&after)
+            .or_else(|| self.choose_first_fit(layout))
+    }
 
-        if bt.is_null() {
-            // Arena is empty.
-            return None;
-        }
-
-        loop {
-            // SAFETY: Tags on the segment list, including `last_alloc`, are live tags of this
-            // arena.
+    /// Returns the lowest free segment that can satisfy `layout`, and the offset into it.
+    fn choose_first_fit(&self, layout: &Layout) -> Option<(*mut Bt, usize)> {
+        let mut bt = self.segment_list.head;
+        while !bt.is_null() {
+            // SAFETY: Tags on the segment list are live tags of this arena.
             unsafe {
-                if (*bt).kind == BtKind::Free {
+                if (*bt).kind == BtKind::Free && (*bt).size >= layout.size {
                     if let Some(offset) = (*bt).can_satisfy(layout) {
-                        break Some((bt, offset));
+                        return Some((bt, offset));
                     }
                 }
-
-                if (*bt).segment_list_link.next.is_null() {
-                    // Reached the end, wrap back around.
-                    bt = self.segment_list.head;
-                } else {
-                    bt = (*bt).segment_list_link.next;
-                }
-                if bt == start {
-                    // We've searched the entire arena.
-                    break None;
-                }
+                bt = (*bt).segment_list_link.next;
             }
         }
+        None
     }
 
     fn add(&mut self, base: usize, size: usize, span_kind: BtKind) -> Result<()> {
@@ -923,10 +894,7 @@ impl VmemInner {
                 Bt::free(old);
             }
 
-            // We want to prevent merging the next block into this one if `last_alloc` still
-            // points this tag. Otherwise we'd start recycling allocations too quickly.
             if !next.is_null()
-                && self.last_alloc != bt
                 && (*next).kind == BtKind::Free
                 && (*bt).base + (*bt).size == (*next).base
             {
@@ -1098,8 +1066,26 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "freeing the latest allocation doesn't release its imported span: `merge` won't \
-                merge into the `last_alloc` tag, so the span never becomes one free segment"]
+    fn next_fit_wraps_around() {
+        let _serial = setup();
+        let arena = arena(0, 4, 1);
+        let all: Vec<usize> = (0..4)
+            .map(|_| arena.alloc(1, AllocStrategy::NextFit).unwrap())
+            .collect();
+        assert_eq!(all, [0, 1, 2, 3]);
+
+        // Nothing is free past the latest allocation, so the search wraps around to 1.
+        // SAFETY: It came from `alloc` with this size.
+        unsafe { arena.free(1, 1) };
+        assert_eq!(arena.alloc(1, AllocStrategy::NextFit).unwrap(), 1);
+
+        for a in all {
+            // SAFETY: Each came from `alloc` with this size.
+            unsafe { arena.free(a, 1) };
+        }
+    }
+
+    #[test]
     fn imports_from_a_source() {
         let _serial = setup();
         let parent = arena(0x10_0000, 0x10_0000, 0x1000);
@@ -1116,5 +1102,8 @@ mod tests {
         // SAFETY: It came from `alloc` with this size.
         unsafe { child.free(a, 0x100) };
         assert_eq!(parent.capacity_used(), 0);
+        // The child no longer counts the span, or the allocation.
+        assert_eq!(child.capacity(), 0);
+        assert_eq!(child.capacity_used(), 0);
     }
 }
