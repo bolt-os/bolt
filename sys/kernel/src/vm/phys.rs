@@ -6,11 +6,12 @@
 mod memory_map;
 
 use crate::{
+    Result,
     kern::{
         console::println,
         sync::{SpinLevel, SpinMutex},
     },
-    vm::{PhysAddr, Result, phys::memory_map::MemoryMap},
+    vm::{PhysAddr, phys::memory_map::MemoryMap},
 };
 
 static MEMORY_MAP: SpinMutex<MemoryMap> = SpinMutex::new(MemoryMap::new(), SpinLevel::High);
@@ -21,7 +22,7 @@ static MEMORY_MAP: SpinMutex<MemoryMap> = SpinMutex::new(MemoryMap::new(), SpinL
 ///
 /// # Errors
 ///
-/// [`Error::MemoryMapFull`] if the map has no room for another range.
+/// [`Error::NoSpace`](crate::Error::NoSpace) if the map has no room for another range.
 pub fn add_region(addr: PhysAddr, size: usize) -> Result<()> {
     MEMORY_MAP.lock().add(addr, size)
 }
@@ -33,7 +34,7 @@ pub fn add_region(addr: PhysAddr, size: usize) -> Result<()> {
 ///
 /// # Errors
 ///
-/// [`Error::MemoryMapFull`] if the map has no room for another range.
+/// [`Error::NoSpace`](crate::Error::NoSpace) if the map has no room for another range.
 pub fn reserve_region(addr: PhysAddr, size: usize) -> Result<()> {
     MEMORY_MAP.lock().reserve(addr, size)
 }
@@ -46,8 +47,8 @@ pub fn reserve_region(addr: PhysAddr, size: usize) -> Result<()> {
 ///
 /// # Errors
 ///
-/// [`Error::OutOfMemory`] if no free region fits, or [`Error::MemoryMapFull`] if the map has
-/// no room to record the reservation.
+/// [`Error::OutOfMemory`](crate::Error::OutOfMemory) if no free region fits, or
+/// [`Error::NoSpace`](crate::Error::NoSpace) if the map has no room to record the reservation.
 ///
 /// # Panics
 ///

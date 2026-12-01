@@ -7,7 +7,10 @@ use core::ops::Range;
 
 use collections::FixedRangeSet;
 
-use crate::vm::{Error, PAGE_SIZE, PhysAddr, Result};
+use crate::{
+    Error, Result,
+    vm::{PAGE_SIZE, PhysAddr},
+};
 
 /// The physical memory map used during boot, before the page allocator exists.
 ///
@@ -41,12 +44,12 @@ impl MemoryMap {
     ///
     /// # Errors
     ///
-    /// [`Error::MemoryMapFull`] if the region needs a new slot and there's none left.
+    /// [`Error::NoSpace`] if the region needs a new slot and there's none left.
     pub fn add(&mut self, addr: PhysAddr, size: usize) -> Result<()> {
         let end = (addr + size).align_down(PAGE_SIZE);
         let range = addr.align_up(PAGE_SIZE)..end;
 
-        self.memory.insert(range).map_err(|_| Error::MemoryMapFull)
+        self.memory.insert(range).map_err(|_| Error::NoSpace)
     }
 
     /// Reserves a region of physical memory, so it's never among the free regions.
@@ -57,14 +60,12 @@ impl MemoryMap {
     ///
     /// # Errors
     ///
-    /// [`Error::MemoryMapFull`] if the region needs a new slot and there's none left.
+    /// [`Error::NoSpace`] if the region needs a new slot and there's none left.
     pub fn reserve(&mut self, addr: PhysAddr, size: usize) -> Result<()> {
         let end = (addr + size).align_up(PAGE_SIZE);
         let range = addr.align_down(PAGE_SIZE)..end;
 
-        self.reserved
-            .insert(range)
-            .map_err(|_| Error::MemoryMapFull)
+        self.reserved.insert(range).map_err(|_| Error::NoSpace)
     }
 
     /// Returns all physical memory, reserved or not.
@@ -96,7 +97,7 @@ impl MemoryMap {
     ///
     /// # Errors
     ///
-    /// [`Error::OutOfMemory`] if no free region fits the block, or [`Error::MemoryMapFull`] if
+    /// [`Error::OutOfMemory`] if no free region fits the block, or [`Error::NoSpace`] if
     /// there's no slot left to reserve it.
     ///
     /// # Panics
@@ -128,8 +129,9 @@ mod tests {
     use core::ops::Range;
 
     use super::MemoryMap;
+    use crate::Error;
     use crate::kern::ktest::ktest;
-    use crate::vm::{Error, PAGE_SIZE as P, PhysAddr};
+    use crate::vm::{PAGE_SIZE as P, PhysAddr};
 
     /// A made-up base address: the maps here are never used for real memory.
     const BASE: usize = 0x8000_0000;
@@ -222,14 +224,14 @@ mod tests {
 
         fn alloc_out_of_memory() {
             let mut map = MemoryMap::new();
-            assert!(matches!(map.alloc(P, P), Err(Error::OutOfMemory)));
+            assert_eq!(map.alloc(P, P), Err(Error::OutOfMemory));
 
             map.add(pa(0), 2 * P).unwrap();
-            assert!(matches!(map.alloc(3 * P, P), Err(Error::OutOfMemory)));
+            assert_eq!(map.alloc(3 * P, P), Err(Error::OutOfMemory));
             assert_free(&map, &[0..2 * P]);
 
-            assert_eq!(map.alloc(2 * P, P).unwrap(), pa(0));
-            assert!(matches!(map.alloc(P, P), Err(Error::OutOfMemory)));
+            assert_eq!(map.alloc(2 * P, P), Ok(pa(0)));
+            assert_eq!(map.alloc(P, P), Err(Error::OutOfMemory));
             assert_free(&map, &[]);
         }
     }
