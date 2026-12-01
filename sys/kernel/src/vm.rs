@@ -4,7 +4,19 @@
 //! Virtual memory.
 
 mod addr;
+pub mod phys;
 
 pub use addr::{PhysAddr, VirtAddr};
 
 pub use crate::arch::mmu::{PAGE_OFFSET_MASK, PAGE_SHIFT, PAGE_SIZE};
+
+pub type Result<T, E = Error> = core::result::Result<T, E>;
+
+#[derive(Debug)]
+pub enum Error {
+    InitMapFull,
+}
+
+pub fn bootstrap() {
+    phys::bootstrap();
+}

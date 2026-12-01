@@ -12,13 +12,18 @@ mod panic;
 pub mod sync;
 pub mod thread;
 
-use crate::arch::{self, Shutdown};
+use crate::{
+    arch::{self, Shutdown},
+    vm,
+};
 use console::println;
 
 /// Runs the kernel, once the architecture's entry point has set up enough to
 /// run Rust code.
 pub fn main() -> ! {
     println!("bolt: hello");
+
+    vm::bootstrap();
 
     // A kernel built for tests runs them, then powers off.
     #[cfg(ktest)]
