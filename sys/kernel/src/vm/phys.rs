@@ -4,6 +4,10 @@
 //! Physical Memory
 
 mod memory_map;
+mod page;
+mod page_array;
+
+pub(super) use page::Page;
 
 use crate::{
     Result,
@@ -39,28 +43,18 @@ pub fn reserve_region(addr: PhysAddr, size: usize) -> Result<()> {
     MEMORY_MAP.lock().reserve(addr, size)
 }
 
-/// Allocates `size` bytes of free physical memory, aligned to `align`, for good.
-///
-/// The memory comes from the lowest free region that fits, rounded to whole pages, and is
-/// reserved so nothing else gets it. It's meant for allocations made before the page
-/// allocator exists, which are never freed.
-///
-/// # Errors
-///
-/// [`Error::OutOfMemory`](crate::Error::OutOfMemory) if no free region fits, or
-/// [`Error::NoSpace`](crate::Error::NoSpace) if the map has no room to record the reservation.
-///
-/// # Panics
-///
-/// If `align` isn't a power of two.
-pub fn alloc_region(size: usize, align: usize) -> Result<PhysAddr> {
-    MEMORY_MAP.lock().alloc(size, align)
+/// Returns the [`Page`] for the page of memory containing `pa`, or `None` if `pa` isn't in
+/// memory.
+pub fn page_of(pa: PhysAddr) -> Option<&'static Page> {
+    page_array::get().page_of(pa)
 }
 
 pub(super) fn bootstrap() {
-    let map = MEMORY_MAP.lock();
+    let mut map = MEMORY_MAP.lock();
+
+    page_array::init(&mut map);
 
     for range in map.free_regions() {
-        println!("vm::phys: {range:?}");
+        println!("vm::phys: free {range:?}");
     }
 }

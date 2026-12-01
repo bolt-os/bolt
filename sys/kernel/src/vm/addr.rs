@@ -9,7 +9,7 @@
 use core::fmt;
 use core::ops::{Add, Sub};
 
-use crate::vm::PAGE_OFFSET_MASK;
+use crate::vm::{PAGE_OFFSET_MASK, PAGE_SHIFT};
 
 /// Defines an address type, a `usize` with alignment and arithmetic.
 macro_rules! addr_wrapper {
@@ -103,6 +103,14 @@ macro_rules! addr_wrapper {
 addr_wrapper! {
     /// An address in physical memory.
     PhysAddr
+}
+
+impl PhysAddr {
+    /// Returns the number of the page containing this address: the address divided by the page
+    /// size.
+    pub fn page_number(self) -> usize {
+        self.0 >> PAGE_SHIFT
+    }
 }
 
 addr_wrapper! {
