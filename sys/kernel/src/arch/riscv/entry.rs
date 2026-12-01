@@ -675,10 +675,10 @@ fn find_physical_memory(bootinfo: &BootInfo) {
         }
     }
 
-    fn remove(start: usize, size: usize) {
+    fn reserve(start: usize, size: usize) {
         let start = PhysAddr::new(start);
         let end = start + size;
-        if let Err(err) = vm::phys::remove_region(start, size) {
+        if let Err(err) = vm::phys::reserve_region(start, size) {
             panic!("failed to reserve memory region {:?}: {err:?}", start..end);
         }
     }
@@ -701,21 +701,21 @@ fn find_physical_memory(bootinfo: &BootInfo) {
                 }
             };
 
-            remove(reg.addr as usize, reg.size as usize);
+            reserve(reg.addr as usize, reg.size as usize);
         }
     }
 
     // Exclude any entries in the device tree's memory reservation block.
     for entry in fdt.memory_reservations {
-        remove(entry.addr.get() as usize, entry.size.get() as usize);
+        reserve(entry.addr.get() as usize, entry.size.get() as usize);
     }
 
     // Exclude the device tree. It could be reclaimed later.
-    remove(bootinfo.dtb_paddr, fdt.total_size());
+    reserve(bootinfo.dtb_paddr, fdt.total_size());
 
     // Exclude the kernel itself.
     let kernel_image = mmu::kernel_image();
-    remove(
+    reserve(
         kernel_image.start.as_usize(),
         kernel_image.end - kernel_image.start,
     );
