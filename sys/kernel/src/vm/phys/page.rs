@@ -3,9 +3,12 @@
 
 //! Pages of physical memory.
 
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::{
+    cell::UnsafeCell,
+    sync::atomic::{AtomicU8, Ordering},
+};
 
-use crate::vm::{PAGE_SHIFT, PhysAddr};
+use crate::vm::{PAGE_SHIFT, PhysAddr, phys::PageListLink};
 
 /// A page of physical memory.
 ///
@@ -13,16 +16,21 @@ use crate::vm::{PAGE_SHIFT, PhysAddr};
 pub struct Page {
     ppn: u32,
     state: AtomicU8,
+    pub(super) list_link: UnsafeCell<PageListLink>,
 }
 
 // Keep `Page` as small as possible: don't exceed a cache line unknowingly.
 const _: () = assert!(size_of::<Page>() <= 64);
+
+// SAFETY: The `UnsafeCell`s are only accessed through methods which take the appropriate lock.
+unsafe impl Sync for Page {}
 
 impl Page {
     pub(super) fn new(ppn: u32) -> Page {
         Self {
             ppn,
             state: AtomicU8::new(PageState::Reserved as u8),
+            list_link: UnsafeCell::new(PageListLink::new()),
         }
     }
 
@@ -56,4 +64,6 @@ pub enum PageState {
     Reserved,
     /// Free to be allocated.
     Free,
+    /// Handed out by the page allocator.
+    Allocated,
 }
