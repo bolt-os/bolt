@@ -52,6 +52,7 @@ use core::arch::{global_asm, naked_asm};
 use core::mem::offset_of;
 
 use elf::{DynTag, Rela, RelocKind};
+use fdt::Fdt;
 
 use super::csr::{Mode, Satp, Sstatus};
 use super::mmu::{
@@ -63,6 +64,7 @@ use crate::arch::riscv::mmu::PAGE_SIZE;
 use crate::kern::console::println;
 use crate::kern::cpu::{self, CPU0, Cpu};
 use crate::kern::thread::THREAD0;
+use crate::vm::{self, PhysAddr};
 
 /// What `_start` was handed by the firmware, for the kernel to take over
 /// from. `_start` fills it in before paging, through its physical address, and
@@ -626,5 +628,95 @@ extern "C" fn startup(bootinfo: &BootInfo) -> ! {
         bootinfo.dtb_paddr
     );
     mmu::bootstrap();
+
+    find_physical_memory(bootinfo);
+
     crate::kern::main()
+}
+
+/// Uses the device tree to detect all usable physical memory in the system.
+fn find_physical_memory(bootinfo: &BootInfo) {
+    // The device tree is accessed through the direct map.
+    let dtb = mmu::phys_to_ptr::<u8>(PhysAddr::new(bootinfo.dtb_paddr));
+
+    // SAFETY: `Fdt` will still validate the data, but we have to trust the firmware that
+    // the address points to readable memory.
+    let fdt = match unsafe { Fdt::from_ptr(dtb) } {
+        Ok(fdt) => fdt,
+        Err(err) => {
+            panic!("invalid device tree ({dtb:p}): {err}");
+        }
+    };
+
+    // In the root of the tree, find all nodes with a `device_type` of `memory`.
+    // The `reg` property of such nodes describes ranges of physical memory in the system.
+    for node in fdt
+        .root()
+        .children()
+        .filter(|node| node.device_type() == Some("memory"))
+    {
+        for reg in node.reg().into_iter().flatten() {
+            let reg = match reg {
+                Ok(reg) => reg,
+                Err(err) => {
+                    println!("malformed `reg` property in `{}`: {err}", node.path());
+                    continue;
+                }
+            };
+
+            let addr = PhysAddr::new(reg.addr as usize);
+            let size = reg.size as usize;
+            if let Err(err) = vm::phys::add_region(addr, size) {
+                println!(
+                    "bolt: skipping memory region {:?}: {err:?}",
+                    addr..addr + size
+                );
+            }
+        }
+    }
+
+    fn remove(start: usize, size: usize) {
+        let start = PhysAddr::new(start);
+        let end = start + size;
+        if let Err(err) = vm::phys::remove_region(start, size) {
+            panic!("failed to reserve memory region {:?}: {err:?}", start..end);
+        }
+    }
+
+    // If there is a `/reserved-memory` node, the `reg` property of each child describes
+    // ranges of memory which must not be used by the kernel.
+    for node in fdt
+        .find_node("/reserved-memory")
+        .into_iter()
+        .flat_map(|node| node.children())
+    {
+        for reg in node.reg().into_iter().flatten() {
+            let reg = match reg {
+                Ok(reg) => reg,
+                Err(err) => {
+                    panic!(
+                        "malformed `reg` property in reserved `{}`: {err}",
+                        node.path()
+                    );
+                }
+            };
+
+            remove(reg.addr as usize, reg.size as usize);
+        }
+    }
+
+    // Exclude any entries in the device tree's memory reservation block.
+    for entry in fdt.memory_reservations {
+        remove(entry.addr.get() as usize, entry.size.get() as usize);
+    }
+
+    // Exclude the device tree. It could be reclaimed later.
+    remove(bootinfo.dtb_paddr, fdt.total_size());
+
+    // Exclude the kernel itself.
+    let kernel_image = mmu::kernel_image();
+    remove(
+        kernel_image.start.as_usize(),
+        kernel_image.end - kernel_image.start,
+    );
 }

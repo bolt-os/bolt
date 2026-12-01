@@ -24,7 +24,7 @@ CONFDIR= ${SYSDIR}/conf/${TARGET_CPUARCH}
 .include "${CONFDIR}/arch.mk"
 
 CRATE_TYPE=	bin
-CRATE_DEPS=	bitfield collections elf sync
+CRATE_DEPS=	bitfield collections elf fdt sync
 LDSCRIPT=	${CONFDIR}/linker.ld
 
 # The test kernel: `test` builds it with KTEST=yes in OBJDIR_SUFFIX=ktest.
