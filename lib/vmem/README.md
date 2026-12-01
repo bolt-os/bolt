@@ -21,10 +21,13 @@ strategies available.
 ## In the bolt tree
 
 The lock around an arena's state is a type parameter of [`Vmem`], any `sync`
-`RawLock`, so an arena uses whatever lock its user has. Boundary tags come from
-a fixed static pool, set up by [`bootstrap`], which must be called once before
-any arena is used. The implementation also follows NetBSD's `subr_vmem.c`, by
-YAMAMOTO Takashi.
+`RawLock`, so an arena uses whatever lock its user has. Each arena keeps its
+own reserve of boundary tags, filled a chunk at a time from the [`TagMemory`] it
+was given: any `Allocator`, such as `Global` in userspace, or something that can
+wait for memory, such as a kernel's page allocator. Calls that may need more
+resources take a [`Wait`], passed on to the tag memory and the arena's
+[`Source`]. The implementation also follows NetBSD's `subr_vmem.c`, by YAMAMOTO
+Takashi.
 
 It depends on `core` and bolt's `sync`.
 

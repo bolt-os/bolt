@@ -12,11 +12,12 @@
 #![allow(clippy::must_use_candidate)]
 
 use core::{
-    cmp, ptr,
-    sync::atomic::{AtomicPtr, Ordering},
+    alloc::{Allocator, Layout as MemLayout},
+    cmp,
+    ptr::{self, NonNull},
 };
 
-use sync::mutex::{Mutex, RawLock};
+use sync::mutex::{Mutex, MutexGuard, RawLock};
 
 mod allocation_table;
 mod segment_list;
@@ -28,28 +29,20 @@ use self::{
 
 const NUM_FREE_LISTS: usize = usize::BITS as usize;
 const NUM_HASH_BUCKETS: usize = 16;
-const NUM_STATIC_BTS: usize = 4096;
+
+/// The most boundary tags one operation takes: two for a span it imports, and two for the
+/// free segments left on either side of what it allocates.
+const TAGS_PER_OP: usize = 4;
+
+/// How much tag memory an arena asks its [`TagMemory`] for at a time, in bytes.
+const TAG_CHUNK_SIZE: usize = 4096;
+
+/// The boundary tags in a chunk. The first is the chunk's header, which links the arena's chunks
+/// together; the rest go in the arena's reserve.
+const TAGS_PER_CHUNK: usize = TAG_CHUNK_SIZE / size_of::<Bt>();
 
 fn freelist_for_size(size: usize) -> usize {
     NUM_FREE_LISTS - size.leading_zeros() as usize - 1
-}
-
-/// Bootstrap the vmem system
-///
-/// # Safety
-///
-/// This function must only be called once.
-#[allow(clippy::needless_range_loop)]
-pub unsafe fn bootstrap() {
-    // Init the list of static boundary tags.
-    for i in 0..NUM_STATIC_BTS {
-        // SAFETY: Called once, before any arena is used, so nothing else touches the storage.
-        unsafe {
-            let bt = ptr::addr_of_mut!(STATIC_BOUNDARY_TAG_STORAGE[i]);
-            (*bt).segment_queue_link.next = STATIC_BOUNDARY_TAGS.load(Ordering::Relaxed);
-            STATIC_BOUNDARY_TAGS.store(bt, Ordering::Relaxed);
-        }
-    }
 }
 
 /// Align to the next multiple of `align` which is greater-than or equal-to `x`
@@ -111,25 +104,6 @@ struct Bt {
     /// - [`Used`][BtKind::Used] tags are linked into an allocation hash table for easy lookup
     ///   when freed.
     segment_queue_link: LinkedListLink,
-}
-
-/// Boundary Tag Allocation
-impl Bt {
-    /// Allocate a new boundary tag
-    fn alloc(base: usize, size: usize, kind: BtKind) -> Result<*mut Bt> {
-        let bt = alloc_static_bt()?;
-        // SAFETY: The pool handed `bt` to us alone, and it points into the static storage.
-        unsafe {
-            *bt = Bt::new(base, size, kind);
-        }
-        Ok(bt)
-    }
-
-    /// Free a boundary tag
-    unsafe fn free(bt: *mut Bt) {
-        // SAFETY: The caller passes a tag from `Bt::alloc`, which came from the static pool.
-        unsafe { free_static_bt(bt) };
-    }
 }
 
 impl Bt {
@@ -195,53 +169,6 @@ impl Bt {
         } else {
             None
         }
-    }
-}
-
-static mut STATIC_BOUNDARY_TAG_STORAGE: [Bt; NUM_STATIC_BTS] = {
-    const UNINIT: Bt = Bt::new(0, 0, BtKind::Span);
-    [UNINIT; NUM_STATIC_BTS]
-};
-
-static STATIC_BOUNDARY_TAGS: AtomicPtr<Bt> = AtomicPtr::new(ptr::null_mut());
-
-fn alloc_static_bt() -> Result<*mut Bt> {
-    let mut bt;
-    loop {
-        bt = STATIC_BOUNDARY_TAGS.load(Ordering::Relaxed);
-        if bt.is_null() {
-            break Err(Error::OutOfTags);
-        }
-        // SAFETY: `bt` points into the static storage, so the memory is always valid.
-        // XXX: Not sound under concurrency: another thread can pop `bt` and push it back between
-        // the load and this read, so the read races with that push's write, and the exchange
-        // below can succeed with a stale `new_head` (the ABA problem). Fine while one arena is
-        // used at a time; the pool is to be replaced.
-        let new_head = unsafe { (*bt).segment_queue_link.next };
-        if STATIC_BOUNDARY_TAGS
-            .compare_exchange_weak(bt, new_head, Ordering::AcqRel, Ordering::Relaxed)
-            .is_ok()
-        {
-            break Ok(bt);
-        }
-        core::hint::spin_loop();
-    }
-}
-
-unsafe fn free_static_bt(bt: *mut Bt) {
-    debug_assert!(!bt.is_null(), "sanity: freeing null tag");
-
-    loop {
-        let old_head = STATIC_BOUNDARY_TAGS.load(Ordering::Relaxed);
-        // SAFETY: The caller gives back a tag from the pool, which no one else uses now.
-        unsafe { (*bt).segment_queue_link.next = old_head };
-        if STATIC_BOUNDARY_TAGS
-            .compare_exchange_weak(old_head, bt, Ordering::AcqRel, Ordering::Relaxed)
-            .is_ok()
-        {
-            break;
-        }
-        core::hint::spin_loop();
     }
 }
 
@@ -458,6 +385,45 @@ unsafe impl<L: RawLock + Send + Sync> Source for Vmem<'_, '_, L> {
     }
 }
 
+/// Memory for an arena's boundary tags.
+///
+/// An arena asks for a chunk at a time, with its lock released, when its reserve of tags runs
+/// low, and gives every chunk back when it's dropped. It's implemented for every
+/// [`Allocator`], which ignores `wait`; something that can wait for memory, as a kernel's page
+/// allocator can, implements it directly.
+///
+/// An arena's tag memory mustn't itself need tags from that arena.
+///
+/// # Safety
+///
+/// [`allocate`](TagMemory::allocate) must return memory that's valid for reads and writes of
+/// `layout`'s size, aligned to its alignment, and used by nothing else until it's given back
+/// to [`deallocate`](TagMemory::deallocate).
+pub unsafe trait TagMemory: Sync {
+    /// Allocates memory for `layout`, waiting for it if `wait` allows, or returns `None`.
+    fn allocate(&self, layout: MemLayout, wait: Wait) -> Option<NonNull<u8>>;
+
+    /// Gives back memory [`allocate`](TagMemory::allocate) returned.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must have come from `allocate` on the same `TagMemory`, with the same `layout`, and
+    /// nothing may use the memory afterwards.
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: MemLayout);
+}
+
+// SAFETY: An `Allocator` guarantees what `TagMemory` requires of the memory it returns.
+unsafe impl<A: Allocator + Sync> TagMemory for A {
+    fn allocate(&self, layout: MemLayout, _wait: Wait) -> Option<NonNull<u8>> {
+        Allocator::allocate(self, layout).ok().map(NonNull::cast)
+    }
+
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: MemLayout) {
+        // SAFETY: The caller gives back memory `allocate` returned, from this allocator.
+        unsafe { Allocator::deallocate(self, ptr, layout) };
+    }
+}
+
 /// Vmem Arena
 ///
 /// See [the crate-level documentation](crate) for more information. `L` is the lock around the
@@ -467,6 +433,7 @@ pub struct Vmem<'name, 'src, L: RawLock> {
     name: &'name str,
     quantum: usize,
     source: Option<&'src dyn Source>,
+    tag_memory: &'src dyn TagMemory,
     l: Mutex<VmemInner, L>,
 }
 
@@ -479,6 +446,13 @@ struct VmemInner {
     next_fit: usize,
     bytes_total: usize,
     bytes_allocated: usize,
+    /// The reserve: tags not in use, linked through `segment_queue_link.next`.
+    tags: *mut Bt,
+    /// How many tags are in the reserve.
+    ntags: usize,
+    /// The headers of the chunks of tag memory the arena holds, linked through
+    /// `segment_queue_link.next`.
+    chunks: *mut Bt,
 }
 
 // SAFETY: The boundary tags the pointers lead to belong to the arena, and are only reached
@@ -486,7 +460,8 @@ struct VmemInner {
 unsafe impl Send for VmemInner {}
 
 impl<'name, 'src, L: RawLock> Vmem<'name, 'src, L> {
-    /// Create a new arena, whose state is guarded by `lock`, which must be free.
+    /// Create a new arena, whose state is guarded by `lock`, which must be free, and whose
+    /// boundary tags come from `tag_memory`.
     ///
     /// # Panics
     ///
@@ -496,9 +471,10 @@ impl<'name, 'src, L: RawLock> Vmem<'name, 'src, L> {
         name: &'name str,
         quantum: usize,
         source: Option<&'src dyn Source>,
+        tag_memory: &'src dyn TagMemory,
         lock: L,
     ) -> Self {
-        Self::new_inner(name, quantum, source, lock)
+        Self::new_inner(name, quantum, source, tag_memory, lock)
     }
 
     /// Create a new arena with an initial span
@@ -510,16 +486,19 @@ impl<'name, 'src, L: RawLock> Vmem<'name, 'src, L> {
     /// # Panics
     ///
     /// `quantum` must be a power-of-two.
+    #[allow(clippy::too_many_arguments)]
     pub fn with_span(
         name: &'name str,
         quantum: usize,
         source: Option<&'src dyn Source>,
+        tag_memory: &'src dyn TagMemory,
         lock: L,
         base: usize,
         size: usize,
+        wait: Wait,
     ) -> Result<Self> {
-        let vmem = Self::new_inner(name, quantum, source, lock);
-        vmem.add(base, size)?;
+        let vmem = Self::new_inner(name, quantum, source, tag_memory, lock);
+        vmem.add(base, size, wait)?;
         Ok(vmem)
     }
 }
@@ -530,6 +509,7 @@ impl<'name, 'src, L: RawLock> Vmem<'name, 'src, L> {
         name: &'name str,
         quantum: usize,
         source: Option<&'src dyn Source>,
+        tag_memory: &'src dyn TagMemory,
         lock: L,
     ) -> Self {
         assert!(
@@ -545,13 +525,42 @@ impl<'name, 'src, L: RawLock> Vmem<'name, 'src, L> {
             next_fit: 0,
             bytes_total: 0,
             bytes_allocated: 0,
+            tags: ptr::null_mut(),
+            ntags: 0,
+            chunks: ptr::null_mut(),
         };
         Self {
             name,
             quantum,
             source,
+            tag_memory,
             l: Mutex::from_raw(lock, inner),
         }
+    }
+
+    /// The layout of a chunk of tag memory.
+    const fn chunk_layout() -> MemLayout {
+        match MemLayout::array::<Bt>(TAGS_PER_CHUNK) {
+            Ok(layout) => layout,
+            Err(_) => panic!("chunk layout overflows"),
+        }
+    }
+
+    /// Takes the lock, with at least `n` tags in the reserve, getting more chunks of tag memory
+    /// first if needed, with the lock released while they're allocated.
+    fn lock_with_tags(&self, n: usize, wait: Wait) -> Result<MutexGuard<'_, VmemInner, L>> {
+        let mut l = self.l.lock();
+        while l.ntags < n {
+            drop(l);
+            let chunk = self
+                .tag_memory
+                .allocate(Self::chunk_layout(), wait)
+                .ok_or(Error::OutOfTags)?;
+            l = self.l.lock();
+            // SAFETY: `allocate` returned the chunk for this layout, to us alone.
+            unsafe { l.add_chunk(chunk.cast()) };
+        }
+        Ok(l)
     }
 }
 
@@ -565,7 +574,7 @@ impl<L: RawLock> Vmem<'_, '_, L> {
     ) -> Result<usize> {
         layout.quantum_align(self.quantum);
 
-        let mut l = self.l.lock();
+        let mut l = self.lock_with_tags(TAGS_PER_OP, wait)?;
 
         // Select a segment from which to allocate.
         #[allow(clippy::never_loop)]
@@ -591,12 +600,19 @@ impl<L: RawLock> Vmem<'_, '_, L> {
             if let Some(source) = self.source {
                 let size = (0x1000 * 64).max(layout.size); // ?????
                 drop(l);
-                let imported = source.import(size, wait);
-                l = self.l.lock();
-                if let Ok(base) = imported {
-                    l.add(base, size, BtKind::SpanImported)?;
-                    continue;
+                let Ok(base) = source.import(size, wait) else {
+                    return Err(Error::OutOfMemory);
+                };
+                match self.lock_with_tags(TAGS_PER_OP, wait) {
+                    Ok(relocked) => l = relocked,
+                    Err(err) => {
+                        // SAFETY: The span was just imported from `source`, and never used.
+                        unsafe { source.release(base, size) };
+                        return Err(err);
+                    }
                 }
+                l.add(base, size, BtKind::SpanImported);
+                continue;
             }
 
             return Err(Error::OutOfMemory);
@@ -608,14 +624,9 @@ impl<L: RawLock> Vmem<'_, '_, L> {
         // SAFETY: `bt` is a live free tag of this arena, chosen under the lock, which is still
         // held.
         unsafe {
-            // Remove the segment from the free list.
+            // Remove the segment from the free list, and split it up if needed.
             l.freelist.remove(bt);
-
-            // Split the segment up if needed.
-            if let Err(err) = l.split(bt, alloc_offset, layout.size) {
-                l.freelist.insert(bt);
-                return Err(err);
-            }
+            l.split(bt, alloc_offset, layout.size);
             (*bt).kind = BtKind::Used;
 
             // Insert the segment into the allocation table.
@@ -657,9 +668,27 @@ impl<L: RawLock> Vmem<'_, '_, L> {
     ///
     /// # Errors
     ///
-    /// This function errors only if resources cannot be allocated to describe the new span.
-    pub fn add(&self, base: usize, size: usize) -> Result<()> {
-        self.l.lock().add(base, size, BtKind::Span)
+    /// This function errors only if resources cannot be allocated to describe the new span:
+    /// if the arena needs more tags, and its tag memory has none to give, after waiting if
+    /// `wait` allows.
+    pub fn add(&self, base: usize, size: usize, wait: Wait) -> Result<()> {
+        self.lock_with_tags(TAGS_PER_OP, wait)?
+            .add(base, size, BtKind::Span);
+        Ok(())
+    }
+
+    /// Fills the arena's reserve of boundary tags to at least `n`.
+    ///
+    /// An arena gets more tags from its tag memory when its reserve runs low. One used where
+    /// that memory can't be allocated, such as under a spin lock in a kernel, can be filled
+    /// beforehand, from where it can, with enough tags for the most segments it will hold.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfTags`] if the tag memory has no more to give, after waiting if `wait`
+    /// allows.
+    pub fn reserve_tags(&self, n: usize, wait: Wait) -> Result<()> {
+        self.lock_with_tags(n, wait).map(drop)
     }
 
     /// Allocate `size` bytes from this arena.
@@ -726,7 +755,8 @@ impl<L: RawLock> Vmem<'_, '_, L> {
             .find(base)
             .expect("freed tag not in allocation table");
 
-        let (mut free_bts, mut release_span) = ([ptr::null_mut(); 2], ptr::null_mut());
+        // The base and size of an imported span to release, once the lock is dropped.
+        let mut release = None;
 
         'b: {
             // SAFETY: `bt` is the live tag of the allocation being freed, and its neighbors are
@@ -757,9 +787,9 @@ impl<L: RawLock> Vmem<'_, '_, L> {
                         l.segment_list.remove(bt);
                         l.bytes_total -= (*prev).size;
 
-                        release_span = prev;
-                        free_bts[0] = prev;
-                        free_bts[1] = bt;
+                        release = Some(((*prev).base, (*prev).size));
+                        l.put_tag(prev);
+                        l.put_tag(bt);
                         break 'b;
                     }
                 }
@@ -769,23 +799,15 @@ impl<L: RawLock> Vmem<'_, '_, L> {
             }
         }
 
-        // Release the lock before freeing everything.
+        // Release the lock before releasing the span: the source may be slow.
         drop(l);
 
-        // SAFETY: The span and both tags were taken off every list above, under the lock, so
-        // nothing else reaches them; the span came from `source`, which must be set to have
-        // imported it.
-        unsafe {
-            if !release_span.is_null() {
-                // We must have a source if we have an imported span.
-                self.source
-                    .expect("have imported span with no source")
-                    .release((*release_span).base, (*release_span).size);
-            }
-            if !free_bts[0].is_null() {
-                Bt::free(free_bts[0]);
-                Bt::free(free_bts[1]);
-            }
+        if let Some((base, size)) = release {
+            // We must have a source if we have an imported span.
+            let source = self.source.expect("have imported span with no source");
+            // SAFETY: The span was imported from `source`, and is now entirely free and out of
+            // the arena.
+            unsafe { source.release(base, size) };
         }
     }
 }
@@ -850,23 +872,70 @@ impl VmemInner {
         None
     }
 
-    fn add(&mut self, base: usize, size: usize, span_kind: BtKind) -> Result<()> {
-        let span = Bt::alloc(base, size, span_kind)?;
-        let free = Bt::alloc(base, size, BtKind::Free)?;
-        // SAFETY: Both tags are fresh from the pool, on no list yet.
+    /// Adds a chunk of tag memory: its first tag becomes the chunk's header, and the rest go
+    /// into the reserve.
+    ///
+    /// # Safety
+    ///
+    /// `chunk` must be valid for [`TAGS_PER_CHUNK`] tags, from the arena's tag memory, and used
+    /// by nothing else.
+    unsafe fn add_chunk(&mut self, chunk: NonNull<Bt>) {
+        // SAFETY: The chunk holds `TAGS_PER_CHUNK` tags, and is the arena's alone.
+        unsafe {
+            for i in 0..TAGS_PER_CHUNK {
+                chunk.add(i).write(Bt::new(0, 0, BtKind::Free));
+            }
+            let header = chunk.as_ptr();
+            (*header).segment_queue_link.next = self.chunks;
+            self.chunks = header;
+            for i in 1..TAGS_PER_CHUNK {
+                self.put_tag(chunk.add(i).as_ptr());
+            }
+        }
+    }
+
+    /// Takes a tag from the reserve, describing `size` bytes at `base`.
+    ///
+    /// The reserve must hold one: every operation starts with [`TAGS_PER_OP`] in it.
+    fn take_tag(&mut self, base: usize, size: usize, kind: BtKind) -> *mut Bt {
+        let bt = self.tags;
+        assert!(!bt.is_null(), "sanity: the tag reserve ran out");
+        // SAFETY: Tags in the reserve are the arena's, and in no other list.
+        unsafe {
+            self.tags = (*bt).segment_queue_link.next;
+            bt.write(Bt::new(base, size, kind));
+        }
+        self.ntags -= 1;
+        bt
+    }
+
+    /// Puts a tag the arena no longer uses back in the reserve.
+    ///
+    /// # Safety
+    ///
+    /// `bt` must be one of the arena's tags, in no list.
+    unsafe fn put_tag(&mut self, bt: *mut Bt) {
+        // SAFETY: The caller passes the arena's own tag, which no list holds.
+        unsafe { (*bt).segment_queue_link.next = self.tags };
+        self.tags = bt;
+        self.ntags += 1;
+    }
+
+    fn add(&mut self, base: usize, size: usize, span_kind: BtKind) {
+        let span = self.take_tag(base, size, span_kind);
+        let free = self.take_tag(base, size, BtKind::Free);
+        // SAFETY: Both tags are fresh from the reserve, on no list yet.
         unsafe {
             self.segment_list.insert_ordered_span(span, free);
             self.freelist.insert(free);
         }
         self.bytes_total += size;
-
-        Ok(())
     }
 
-    unsafe fn split(&mut self, bt: *mut Bt, offset: usize, size: usize) -> Result<()> {
+    unsafe fn split(&mut self, bt: *mut Bt, offset: usize, size: usize) {
         assert!(!bt.is_null());
         // SAFETY: The caller passes a live tag of this arena, taken off the free list, and the
-        // new tags are fresh from the pool.
+        // new tags are fresh from the reserve.
         unsafe {
             // `can_satisfy` shouldn't return an insufficiently-sized tag
             assert!((*bt).size >= offset + size);
@@ -880,19 +949,17 @@ impl VmemInner {
             (*bt).size = size;
 
             if rem_front > 0 {
-                let free = Bt::alloc(bt_base, rem_front, BtKind::Free)?;
+                let free = self.take_tag(bt_base, rem_front, BtKind::Free);
                 self.segment_list.insert_ordered(free);
                 self.freelist.insert(free);
             }
 
             if rem_back > 0 {
-                let free = Bt::alloc(bt_base + offset + size, rem_back, BtKind::Free)?;
+                let free = self.take_tag(bt_base + offset + size, rem_back, BtKind::Free);
                 self.segment_list.insert_ordered(free);
                 self.freelist.insert(free);
             }
         }
-
-        Ok(())
     }
 
     /// Attempt to merge neighbors into `bt`.
@@ -918,7 +985,7 @@ impl VmemInner {
                 prev = (*prev).segment_list_link.prev;
                 self.freelist.remove(old);
                 self.segment_list.remove(old);
-                Bt::free(old);
+                self.put_tag(old);
             }
 
             if !next.is_null()
@@ -930,7 +997,7 @@ impl VmemInner {
                 next = (*next).segment_list_link.next;
                 self.freelist.remove(old);
                 self.segment_list.remove(old);
-                Bt::free(old);
+                self.put_tag(old);
             }
 
             (prev, next)
@@ -945,14 +1012,16 @@ impl<L: RawLock> Drop for Vmem<'_, '_, L> {
             l.allocation_table.is_empty(),
             "dropping arena with live allocations"
         );
-        let mut bt = l.segment_list.head;
-        while !bt.is_null() {
-            let ptr = bt;
-            // SAFETY: The arena is being dropped and has no allocations, so every tag on its
-            // segment list is its own, and nothing else reaches them.
+        // Every tag, in use or in the reserve, lives in one of the chunks, so giving the chunks
+        // back frees them all.
+        let mut chunk = l.chunks;
+        while let Some(header) = NonNull::new(chunk) {
+            // SAFETY: The arena is being dropped, so nothing reaches its tags any more; each
+            // chunk came from `tag_memory` with this layout.
             unsafe {
-                bt = (*bt).segment_list_link.next;
-                Bt::free(ptr);
+                chunk = (*header.as_ptr()).segment_queue_link.next;
+                self.tag_memory
+                    .deallocate(header.cast(), Self::chunk_layout());
             }
         }
     }
@@ -960,11 +1029,15 @@ impl<L: RawLock> Drop for Vmem<'_, '_, L> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Mutex as StdMutex, MutexGuard, Once};
+    use std::{
+        alloc::{Global, Layout as MemLayout},
+        ptr::NonNull,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     use sync::{Env, mutex::spin::SpinLock};
 
-    use super::{AllocStrategy, Error, Layout, Vmem, Wait};
+    use super::{AllocStrategy, Error, Layout, TAGS_PER_CHUNK, TagMemory, Vmem, Wait};
 
     /// The host has no levels to raise.
     struct HostEnv;
@@ -980,26 +1053,57 @@ mod tests {
 
     type Arena<'src> = Vmem<'static, 'src, SpinLock<HostEnv>>;
 
-    /// Sets up the tag pool once, and runs the tests one at a time: the pool is global, and
-    /// isn't safe to share between arenas used at once (see `alloc_static_bt`).
-    fn setup() -> MutexGuard<'static, ()> {
-        static BOOTSTRAP: Once = Once::new();
-        static SERIAL: StdMutex<()> = StdMutex::new(());
-        let guard = SERIAL
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // SAFETY: `Once` runs it once, before any arena is used.
-        BOOTSTRAP.call_once(|| unsafe { super::bootstrap() });
-        guard
+    fn arena(base: usize, size: usize, quantum: usize) -> Arena<'static> {
+        Vmem::with_span(
+            "test",
+            quantum,
+            None,
+            &Global,
+            SpinLock::new(()),
+            base,
+            size,
+            Wait::NoWait,
+        )
+        .unwrap()
     }
 
-    fn arena(base: usize, size: usize, quantum: usize) -> Arena<'static> {
-        Vmem::with_span("test", quantum, None, SpinLock::new(()), base, size).unwrap()
+    /// Tag memory from the global allocator, at most `budget` chunks of it, counting what's
+    /// allocated and given back.
+    struct Counted {
+        budget: usize,
+        allocated: AtomicUsize,
+        deallocated: AtomicUsize,
+    }
+
+    impl Counted {
+        const fn new(budget: usize) -> Counted {
+            Counted {
+                budget,
+                allocated: AtomicUsize::new(0),
+                deallocated: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    // SAFETY: The memory comes from `Global`, and goes back to it.
+    unsafe impl TagMemory for Counted {
+        fn allocate(&self, layout: MemLayout, wait: Wait) -> Option<NonNull<u8>> {
+            if self.allocated.load(Ordering::Relaxed) == self.budget {
+                return None;
+            }
+            self.allocated.fetch_add(1, Ordering::Relaxed);
+            TagMemory::allocate(&Global, layout, wait)
+        }
+
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: MemLayout) {
+            self.deallocated.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: The caller gives back memory `allocate` got from `Global`.
+            unsafe { TagMemory::deallocate(&Global, ptr, layout) };
+        }
     }
 
     #[test]
     fn alloc_and_free() {
-        let _serial = setup();
         let arena = arena(0x1000, 0x10000, 1);
         assert_eq!(arena.capacity(), 0x10000);
 
@@ -1024,7 +1128,6 @@ mod tests {
 
     #[test]
     fn sizes_round_to_the_quantum() {
-        let _serial = setup();
         let arena = arena(0x10000, 0x10000, 0x1000);
         let a = arena
             .alloc(1, AllocStrategy::InstantFit, Wait::NoWait)
@@ -1037,7 +1140,6 @@ mod tests {
 
     #[test]
     fn constraints_are_met() {
-        let _serial = setup();
         let arena = arena(0x1000, 0x10000, 1);
 
         let phased = Layout::new(10).align(8).phase(6);
@@ -1069,7 +1171,6 @@ mod tests {
 
     #[test]
     fn running_out() {
-        let _serial = setup();
         let arena = arena(0x1000, 0x100, 1);
         assert!(matches!(
             arena.alloc(0x200, AllocStrategy::InstantFit, Wait::NoWait),
@@ -1088,7 +1189,6 @@ mod tests {
 
     #[test]
     fn next_fit_moves_on() {
-        let _serial = setup();
         let arena = arena(0, 4, 1);
         let a = arena
             .alloc(1, AllocStrategy::NextFit, Wait::NoWait)
@@ -1106,7 +1206,6 @@ mod tests {
 
     #[test]
     fn next_fit_wraps_around() {
-        let _serial = setup();
         let arena = arena(0, 4, 1);
         let all: Vec<usize> = (0..4)
             .map(|_| {
@@ -1135,9 +1234,8 @@ mod tests {
 
     #[test]
     fn imports_from_a_source() {
-        let _serial = setup();
         let parent = arena(0x10_0000, 0x10_0000, 0x1000);
-        let child: Arena<'_> = Vmem::new("child", 1, Some(&parent), SpinLock::new(()));
+        let child: Arena<'_> = Vmem::new("child", 1, Some(&parent), &Global, SpinLock::new(()));
 
         let a = child
             .alloc(0x100, AllocStrategy::InstantFit, Wait::NoWait)
@@ -1155,5 +1253,68 @@ mod tests {
         // The child no longer counts the span, or the allocation.
         assert_eq!(child.capacity(), 0);
         assert_eq!(child.capacity_used(), 0);
+    }
+
+    #[test]
+    fn tags_come_from_tag_memory_and_go_back() {
+        let memory = Counted::new(usize::MAX);
+        {
+            let arena: Arena<'_> = Vmem::new("tags", 1, None, &memory, SpinLock::new(()));
+            arena.add(0, 0x1000, Wait::NoWait).unwrap();
+
+            // Every allocation splits off a free segment, so takes a tag: more than one chunk
+            // holds.
+            let all: Vec<usize> = (0..2 * TAGS_PER_CHUNK)
+                .map(|_| {
+                    arena
+                        .alloc(1, AllocStrategy::InstantFit, Wait::NoWait)
+                        .unwrap()
+                })
+                .collect();
+            assert!(memory.allocated.load(Ordering::Relaxed) > 1);
+
+            for a in all {
+                // SAFETY: Each came from `alloc` with this size.
+                unsafe { arena.free(a, 1) };
+            }
+        }
+        // Dropping the arena gave every chunk back.
+        assert_eq!(
+            memory.deallocated.load(Ordering::Relaxed),
+            memory.allocated.load(Ordering::Relaxed)
+        );
+    }
+
+    #[test]
+    fn running_out_of_tag_memory() {
+        let memory = Counted::new(0);
+        let arena: Arena<'_> = Vmem::new("tags", 1, None, &memory, SpinLock::new(()));
+        assert!(matches!(
+            arena.add(0, 0x1000, Wait::NoWait),
+            Err(Error::OutOfTags)
+        ));
+        assert_eq!(arena.capacity(), 0);
+    }
+
+    #[test]
+    fn reserved_tags_need_no_more_memory() {
+        // One chunk, filled into the reserve up front; nothing after that.
+        let memory = Counted::new(1);
+        let arena: Arena<'_> = Vmem::new("tags", 1, None, &memory, SpinLock::new(()));
+        arena
+            .reserve_tags(TAGS_PER_CHUNK - 1, Wait::NoWait)
+            .unwrap();
+        assert!(matches!(
+            arena.reserve_tags(TAGS_PER_CHUNK, Wait::NoWait),
+            Err(Error::OutOfTags)
+        ));
+
+        arena.add(0, 0x1000, Wait::NoWait).unwrap();
+        let a = arena
+            .alloc(1, AllocStrategy::InstantFit, Wait::NoWait)
+            .unwrap();
+        // SAFETY: It came from `alloc` with this size.
+        unsafe { arena.free(a, 1) };
+        assert_eq!(memory.allocated.load(Ordering::Relaxed), 1);
     }
 }
