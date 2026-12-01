@@ -412,16 +412,29 @@ pub enum AllocStrategy {
     NextFit,
 }
 
+/// Whether a call may wait for resources to become available.
+///
+/// An arena never waits itself: it passes this on to whatever supplies it, its [`Source`], and
+/// calls that with its lock released, so a supplier that waits doesn't hold the arena up.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Wait {
+    /// The supplier may block until resources are available.
+    Wait,
+    /// The supplier must fail at once instead of blocking.
+    NoWait,
+}
+
 /// Types from which a [`Vmem`] arena can import spans.
 ///
 /// # Safety
 pub unsafe trait Source: Send + Sync {
-    /// Import a span from this source.
+    /// Import a span from this source, waiting for one if `wait` allows.
     ///
     /// # Errors
     ///
-    /// Returns [`Err`] if no resources are currently available.
-    fn import(&self, size: usize) -> Result<usize>;
+    /// Returns [`Err`] if no resources are available, and `wait` doesn't allow waiting or
+    /// waiting didn't help.
+    fn import(&self, size: usize, wait: Wait) -> Result<usize>;
 
     /// Release a segment back to its source
     ///
@@ -435,8 +448,8 @@ pub unsafe trait Source: Send + Sync {
 // SAFETY: `import` hands out a segment allocated from the arena, and `release` frees one, as
 // the trait requires.
 unsafe impl<L: RawLock + Send + Sync> Source for Vmem<'_, '_, L> {
-    fn import(&self, size: usize) -> Result<usize> {
-        self.alloc(size, AllocStrategy::BestFit)
+    fn import(&self, size: usize, wait: Wait) -> Result<usize> {
+        self.alloc(size, AllocStrategy::BestFit, wait)
     }
 
     unsafe fn release(&self, base: usize, size: usize) {
@@ -548,6 +561,7 @@ impl<L: RawLock> Vmem<'_, '_, L> {
         &self,
         mut layout: Layout,
         mut strategy: AllocStrategy,
+        wait: Wait,
     ) -> Result<usize> {
         layout.quantum_align(self.quantum);
 
@@ -572,16 +586,18 @@ impl<L: RawLock> Vmem<'_, '_, L> {
                 continue;
             }
 
-            // If we have a source, import from it.
+            // If we have a source, import from it, without holding the lock: the source may
+            // wait, and may be slow.
             if let Some(source) = self.source {
                 let size = (0x1000 * 64).max(layout.size); // ?????
-                if let Ok(base) = source.import(size) {
+                drop(l);
+                let imported = source.import(size, wait);
+                l = self.l.lock();
+                if let Ok(base) = imported {
                     l.add(base, size, BtKind::SpanImported)?;
                     continue;
                 }
             }
-
-            // TODO: This is where we'd wait for more memory.
 
             return Err(Error::OutOfMemory);
         };
@@ -648,11 +664,14 @@ impl<L: RawLock> Vmem<'_, '_, L> {
 
     /// Allocate `size` bytes from this arena.
     ///
+    /// If the arena has no room, it imports a span from its source, which may wait for one if
+    /// `wait` allows.
+    ///
     /// # Errors
     ///
     /// This function errors if the requested allocation cannot be satisfied by this arena.
-    pub fn alloc(&self, size: usize, strategy: AllocStrategy) -> Result<usize> {
-        self.alloc_constrained(Layout::new(size).align(self.quantum), strategy)
+    pub fn alloc(&self, size: usize, strategy: AllocStrategy, wait: Wait) -> Result<usize> {
+        self.alloc_constrained(Layout::new(size).align(self.quantum), strategy, wait)
     }
 
     /// Free a segment allocated by [`alloc()`](Vmem::alloc)
@@ -671,12 +690,20 @@ impl<L: RawLock> Vmem<'_, '_, L> {
 
     /// Allocate a segment which respects the constraints of `layout`.
     ///
+    /// If the arena has no room, it imports a span from its source, which may wait for one if
+    /// `wait` allows.
+    ///
     /// # Errors
     ///
     /// This function errors if the requested allocation cannot be satisfied by this arena.
     #[track_caller]
-    pub fn alloc_constrained(&self, layout: Layout, strategy: AllocStrategy) -> Result<usize> {
-        self.alloc_constrained_inner(layout, strategy)
+    pub fn alloc_constrained(
+        &self,
+        layout: Layout,
+        strategy: AllocStrategy,
+        wait: Wait,
+    ) -> Result<usize> {
+        self.alloc_constrained_inner(layout, strategy, wait)
     }
 
     /// Free a segment allocated by [`alloc_constrained()`](Vmem::alloc_constrained)
@@ -937,7 +964,7 @@ mod tests {
 
     use sync::{Env, mutex::spin::SpinLock};
 
-    use super::{AllocStrategy, Error, Layout, Vmem};
+    use super::{AllocStrategy, Error, Layout, Vmem, Wait};
 
     /// The host has no levels to raise.
     struct HostEnv;
@@ -976,8 +1003,12 @@ mod tests {
         let arena = arena(0x1000, 0x10000, 1);
         assert_eq!(arena.capacity(), 0x10000);
 
-        let a = arena.alloc(0x100, AllocStrategy::InstantFit).unwrap();
-        let b = arena.alloc(0x100, AllocStrategy::BestFit).unwrap();
+        let a = arena
+            .alloc(0x100, AllocStrategy::InstantFit, Wait::NoWait)
+            .unwrap();
+        let b = arena
+            .alloc(0x100, AllocStrategy::BestFit, Wait::NoWait)
+            .unwrap();
         assert!((0x1000..0x11000 - 0x100).contains(&a));
         assert!(a + 0x100 <= b || b + 0x100 <= a, "allocations overlap");
         assert_eq!(arena.capacity_used(), 0x200);
@@ -995,7 +1026,9 @@ mod tests {
     fn sizes_round_to_the_quantum() {
         let _serial = setup();
         let arena = arena(0x10000, 0x10000, 0x1000);
-        let a = arena.alloc(1, AllocStrategy::InstantFit).unwrap();
+        let a = arena
+            .alloc(1, AllocStrategy::InstantFit, Wait::NoWait)
+            .unwrap();
         assert_eq!(a % 0x1000, 0);
         assert_eq!(arena.capacity_used(), 0x1000);
         // SAFETY: It came from `alloc` with this size.
@@ -1009,19 +1042,19 @@ mod tests {
 
         let phased = Layout::new(10).align(8).phase(6);
         let a = arena
-            .alloc_constrained(phased, AllocStrategy::InstantFit)
+            .alloc_constrained(phased, AllocStrategy::InstantFit, Wait::NoWait)
             .unwrap();
         assert_eq!(a % 8, 6);
 
         let bounded = Layout::new(0x300).nocross(0x400);
         let b = arena
-            .alloc_constrained(bounded, AllocStrategy::BestFit)
+            .alloc_constrained(bounded, AllocStrategy::BestFit, Wait::NoWait)
             .unwrap();
         assert_eq!(b / 0x400, (b + 0x300 - 1) / 0x400, "crossed a boundary");
 
         let within = Layout::new(0x100).within(0x8000..=0x8fff);
         let c = arena
-            .alloc_constrained(within, AllocStrategy::BestFit)
+            .alloc_constrained(within, AllocStrategy::BestFit, Wait::NoWait)
             .unwrap();
         assert!((0x8000..=0x8f00).contains(&c));
 
@@ -1039,12 +1072,14 @@ mod tests {
         let _serial = setup();
         let arena = arena(0x1000, 0x100, 1);
         assert!(matches!(
-            arena.alloc(0x200, AllocStrategy::InstantFit),
+            arena.alloc(0x200, AllocStrategy::InstantFit, Wait::NoWait),
             Err(Error::OutOfMemory)
         ));
-        let a = arena.alloc(0x100, AllocStrategy::InstantFit).unwrap();
+        let a = arena
+            .alloc(0x100, AllocStrategy::InstantFit, Wait::NoWait)
+            .unwrap();
         assert!(matches!(
-            arena.alloc(1, AllocStrategy::BestFit),
+            arena.alloc(1, AllocStrategy::BestFit, Wait::NoWait),
             Err(Error::OutOfMemory)
         ));
         // SAFETY: It came from `alloc` with this size.
@@ -1055,11 +1090,15 @@ mod tests {
     fn next_fit_moves_on() {
         let _serial = setup();
         let arena = arena(0, 4, 1);
-        let a = arena.alloc(1, AllocStrategy::NextFit).unwrap();
+        let a = arena
+            .alloc(1, AllocStrategy::NextFit, Wait::NoWait)
+            .unwrap();
         // SAFETY: It came from `alloc` with this size.
         unsafe { arena.free(a, 1) };
         // Next fit doesn't reuse what was just freed while there's more ahead.
-        let b = arena.alloc(1, AllocStrategy::NextFit).unwrap();
+        let b = arena
+            .alloc(1, AllocStrategy::NextFit, Wait::NoWait)
+            .unwrap();
         assert_ne!(a, b);
         // SAFETY: It came from `alloc` with this size.
         unsafe { arena.free(b, 1) };
@@ -1070,14 +1109,23 @@ mod tests {
         let _serial = setup();
         let arena = arena(0, 4, 1);
         let all: Vec<usize> = (0..4)
-            .map(|_| arena.alloc(1, AllocStrategy::NextFit).unwrap())
+            .map(|_| {
+                arena
+                    .alloc(1, AllocStrategy::NextFit, Wait::NoWait)
+                    .unwrap()
+            })
             .collect();
         assert_eq!(all, [0, 1, 2, 3]);
 
         // Nothing is free past the latest allocation, so the search wraps around to 1.
         // SAFETY: It came from `alloc` with this size.
         unsafe { arena.free(1, 1) };
-        assert_eq!(arena.alloc(1, AllocStrategy::NextFit).unwrap(), 1);
+        assert_eq!(
+            arena
+                .alloc(1, AllocStrategy::NextFit, Wait::NoWait)
+                .unwrap(),
+            1
+        );
 
         for a in all {
             // SAFETY: Each came from `alloc` with this size.
@@ -1091,7 +1139,9 @@ mod tests {
         let parent = arena(0x10_0000, 0x10_0000, 0x1000);
         let child: Arena<'_> = Vmem::new("child", 1, Some(&parent), SpinLock::new(()));
 
-        let a = child.alloc(0x100, AllocStrategy::InstantFit).unwrap();
+        let a = child
+            .alloc(0x100, AllocStrategy::InstantFit, Wait::NoWait)
+            .unwrap();
         assert!((0x10_0000..0x20_0000).contains(&a));
         assert!(
             parent.capacity_used() >= 0x100,
