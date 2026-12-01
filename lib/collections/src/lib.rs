@@ -5,5 +5,7 @@
 #![cfg_attr(not(test), no_std)]
 
 mod fixed_vec;
+pub mod range_set;
 
 pub use fixed_vec::FixedVec;
+pub use range_set::FixedRangeSet;
