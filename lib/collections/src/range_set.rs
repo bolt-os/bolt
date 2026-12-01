@@ -112,6 +112,13 @@ impl<T: Ord + Copy, const N: usize> FixedRangeSet<T, N> {
         self.0.iter()
     }
 
+    /// Returns the ranges in the set as a slice.
+    ///
+    /// The ranges are in ascending order, none of them are empty, and no two overlap or touch.
+    pub fn as_slice(&self) -> &[Range<T>] {
+        self.0.as_slice()
+    }
+
     /// Returns an iterator over the parts of this set's ranges which aren't covered by `other`.
     ///
     /// The ranges are yielded in ascending order, and none of them are empty.
@@ -216,7 +223,7 @@ mod tests {
     }
 
     fn ranges(set: &Set) -> &[Range<u32>] {
-        set.0.as_slice()
+        set.as_slice()
     }
 
     #[test]
